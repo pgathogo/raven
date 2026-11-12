@@ -64,6 +64,17 @@ namespace OATS{
             setStyleSheet("background-color: rgb(40, 133, 220)");
             m_item_status->setText("");
             m_output_name->setText("");
+
+            if (schedule_item->hour() == QTime::currentTime().hour()) {
+
+                setStyleSheet( R"(QFrame#StatusPanel{
+                      border: 1px solid #ff4d4d;
+                      border-radius: 6px;
+                      /*box-shadow: 0px 0px 12px 2px rgba(255, 0, 0, 0.7);*/
+                      }
+                    )");
+            }
+
             return;
         }
 
@@ -112,6 +123,7 @@ namespace OATS{
             setStyleSheet("background-color: #fb1d04");
             m_output_name->setText("");
         }
+
     }
 
     void StatusGridPanel::contextMenuEvent(QContextMenuEvent* event)

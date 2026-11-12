@@ -369,6 +369,7 @@ private:
     void log_error(const QString);
 
     void cue_item();
+    void highlight_current_hour_header();
 
 
     Ui::MainWindow *ui;
@@ -456,6 +457,8 @@ private:
     std::shared_ptr<AUDIO::AudioMeter> m_audio_meter;
 
     OATS::PlayerMode m_player_mode { OATS::PlayerMode::Stop};
+
+    int m_current_hour;
 
 };
 

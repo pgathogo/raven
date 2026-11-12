@@ -83,8 +83,12 @@ namespace OATS{
         void update_player_mode(PlayerMode);
         PlayerMode player_mode();
 
-//        friend std::ostream operator<<(std::ostream& os,
-//                                       const ScheduleItem& si);
+        void set_prev_item(ScheduleItem*);
+        void set_next_item(ScheduleItem*);
+        ScheduleItem* prev_item();
+        ScheduleItem* next_item();
+
+
 
         friend QDebug operator<<(QDebug qd, ScheduleItem& si);
 
@@ -118,8 +122,10 @@ namespace OATS{
 
         // **
         DBUpdateStatus m_db_update_status;
-
         PlayerMode m_player_mode;
+
+        ScheduleItem* m_prev_item;
+        ScheduleItem* m_next_item;
     };
 
 }

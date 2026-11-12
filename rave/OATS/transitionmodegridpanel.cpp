@@ -41,6 +41,7 @@ namespace OATS{
     {
         m_schedule_item = schedule_item;
 
+
         m_transition_label->setText(QString::fromStdString(schedule_item->transition_type_text()));
         setStyleSheet("background-color: #222222;");
 
@@ -63,6 +64,19 @@ namespace OATS{
             setStyleSheet("background-color: #fb1d04");
             m_transition_label->setText("SKIP");
         }
+
+        if (schedule_item->schedule_type() == OATS::ScheduleType::HOUR_HEADER) {
+            if (schedule_item->hour() == QTime::currentTime().hour()) {
+
+                setStyleSheet( R"(QFrame#TransitionMode{
+                      border: 1px solid #ff4d4d;
+                      border-radius: 6px;
+                      }
+                    )");
+            }
+
+        }
+
     }
 
     void TransitionModeGridPanel::contextMenuEvent(QContextMenuEvent* event)

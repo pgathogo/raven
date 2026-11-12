@@ -216,6 +216,7 @@ namespace OATS{
     {
         m_title->setText("");
         m_artist->setText("");
+        m_progress_bar->setFormat("00:00 / 00:00 / 00:00");
     }
 
     void OutputPanel::play()

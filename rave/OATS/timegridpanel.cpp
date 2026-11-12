@@ -63,23 +63,29 @@ namespace OATS{
 
     void TimeGridPanel::update(OATS::ScheduleItem* schedule_item)
     {
+        setStyleSheet("background-color: rgb(40, 133, 220)");
+
         if (schedule_item->schedule_type() == OATS::ScheduleType::HOUR_HEADER){
             set_label("");
+
+            if (schedule_item->hour() == QTime::currentTime().hour()) {
+
+                 setStyleSheet( R"(QFrame#TimePanel {
+                       border: 1px solid #ff4d4d;
+                       border-radius: 6px;
+                      }
+                 )" );
+            }
         } else {
 //            QTime t = msec_to_time(schedule_item->hour(), schedule_item->current_time());
             QTime t = schedule_item->schedule_time();
             set_label(t.toString("HH:mm:ss"));
-        }
 
-        // QString text_style = "QLabel{"
-        //                      "color:#FFFFFF; "
-        //                      "background-color:transparent;"
-        //                      "font-size: 12pt;  font-weight: bold; }";
+        }
 
 
         // Default panel color
         m_label->setStyleSheet("color: #FFFFFF");
-        setStyleSheet("background-color: rgb(40, 133, 220)");
 
         if (schedule_item->item_status() == OATS::ItemStatus::ERROR_01){
         }

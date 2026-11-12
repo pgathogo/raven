@@ -52,14 +52,23 @@ namespace AUDIO
               border-image: none;
               image: url(:/images/icons/treeview_closed_purple.png);
             }
+
             QTreeView::branch:open:has-children:!has-siblings,
             QTreeView::branch:open:has-children:has-siblings  {
                 border-image: none;
                 image: url(:/images/icons/treeview_open_purple.png);
             }
+
+            QTreeView::item:selected:active {
+             background-color: #b28900;
+             /*color: #121A14;*/
+             color: #FFFFFF;
+             font-weigh: bold;
+             }
+
             QTreeView::item:selected:!active {
-             background-color: #ffd166; /* Faded highlight when window is out of focus */
-             color: #121A14;
+             background-color: #b28900;
+             color: #FFFFFF;
              font-weigh: bold;
              }
 

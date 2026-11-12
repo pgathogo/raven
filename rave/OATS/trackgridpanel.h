@@ -35,6 +35,8 @@ namespace OATS{
         void delete_item();
         void reload_schedule();
 
+        void show_pointers();
+
     private:
         QGridLayout* m_layout;
         std::unique_ptr<QLabel> m_track_label;
@@ -46,6 +48,8 @@ namespace OATS{
         std::unique_ptr<QAction> m_act_make_current;
         std::unique_ptr<QAction> m_act_delete_item;
         std::unique_ptr<QAction> m_act_reload_schedule;
+
+        std::unique_ptr<QAction> m_act_show_pointers;
 
         OATS::ScheduleItem* m_schedule_item;
     };

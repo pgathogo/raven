@@ -85,8 +85,8 @@ namespace AUDIO
                 background-color:#3C4449;
             }
                QTableView::item:selected {
-                background-color: #ffd166;
-                color:#121A14;
+                background-color: #b28900;
+                color:#FFFFFF;
                 font-weight: bold;
             }
                QHeaderView::section {

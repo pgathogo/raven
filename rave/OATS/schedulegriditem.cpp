@@ -30,9 +30,6 @@ namespace OATS{
 
         int current_hour = QTime::currentTime().hour();
 
-        qDebug() << "Current Hour: " << current_hour << " | Schedule Item Hour: " << m_schedule_item->hour();
-
-
         if (current_hour == m_schedule_item->hour()){
             m_track_panel->setStyleSheet(current_hour_stylesheet());
         }

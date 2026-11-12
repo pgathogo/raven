@@ -669,6 +669,8 @@ namespace OATS
 
        for(auto row: std::views::iota(0, GRID_ROWS)) {
 
+           std::vector<GridButton*> col_btns;
+
           for (auto col : std::views::iota(0, GRID_COLS)) {
 
               GridButton* grid_button = new GridButton(id++, row, col);
@@ -683,8 +685,13 @@ namespace OATS
               connect(grid_button, &GridButton::clicked, this,
                       [=](){grid_button_clicked(row, col);});
 
-               m_grid_layout->addWidget(grid_button, row, col, 1, 1);
+              col_btns.push_back(grid_button);
+
+              m_grid_layout->addWidget(grid_button, row, col, 1, 1);
+
            }
+
+              m_grid_buttons.push_back(col_btns);
         }
 
        m_grid_layout->setVerticalSpacing(2);
@@ -803,7 +810,20 @@ namespace OATS
     void JingleGrid::stop_all()
     {
         emit stop_all_jingles();
+
+        stop_drain();
+
         m_play_is_on = false;
+
+    }
+
+    void JingleGrid::stop_drain()
+    {
+        for(int row=0; row<= GRID_ROWS-1; ++row){
+           for (int col=0; col<GRID_COLS-1; ++col){
+                    m_grid_buttons[row][col]->stopDrain();
+            }
+          }
 
     }
 
@@ -921,12 +941,14 @@ namespace OATS
             " }"
 
        "QPushButton:checked {"
-        "background-color: qlineargradient(x1:0 y1:0, x2:0 y2:1, stop:0 #454500 , stop:1 #777700 );"
+        "background-color: qlineargradient(x1:0 y1:0, x2:0 y2:1, stop:0 #005B96  , stop:1 #0096C7 );"
         "border-style: inset;"
         "border-bottom-width: 1px;"
         "color:#FFFFFF;"
        "font-weight:bold;}"
             );
+
+        /*"background-color: qlineargradient(x1:0 y1:0, x2:0 y2:1, stop:0 #454500 , stop:1 #777700 );"*/
 
         m_pager_layout = std::make_unique<QHBoxLayout>();
         m_page_button_group = std::make_unique<QButtonGroup>();
@@ -993,6 +1015,7 @@ namespace OATS
            "font-weight:bold;"
            );
 
+       PanelTheme::addGlow(m_stop_button.get(), QColor("#DC143C"), 14);
        connect(m_stop_button.get(), &QPushButton::clicked, this, &JingleGrid::stop_all);
 
        main_layout->addWidget(m_stop_button.get());

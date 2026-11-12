@@ -11,6 +11,8 @@
 #include "PanelTheme.h"
 
 #include "../audio/audiotool.h"
+#include "../audio/audio.h"
+
 
 namespace OATS{
 
@@ -90,6 +92,8 @@ namespace OATS{
         m_act_delete_item = std::make_unique<QAction>("Remove Item");
         m_act_reload_schedule = std::make_unique<QAction>("Reload Schedule");
 
+        m_act_show_pointers = std::make_unique<QAction>("Show pointers...");
+
         if (m_schedule_item->item_status() == OATS::ItemStatus::ERROR_01)
             m_act_make_current->setEnabled(false);
 
@@ -105,6 +109,15 @@ namespace OATS{
             m_act_make_current->setEnabled(false);
         }
 
+        // Disable menu based on status of previous or next schedule items
+        if (m_schedule_item->next_item()->item_status() == OATS::ItemStatus::PLAYING) {
+            m_act_move_down->setEnabled(false);
+        }
+
+        if (m_schedule_item->prev_item()->item_status() == OATS::ItemStatus::PLAYING) {
+            m_act_move_up->setEnabled(false);
+        }
+
         int current_hour = QTime::currentTime().hour();
         if (m_schedule_item->hour() <= current_hour){
             m_act_reload_schedule->setEnabled(false);
@@ -116,12 +129,16 @@ namespace OATS{
         connect(m_act_delete_item.get(), &QAction::triggered, this, &TrackGridPanel::delete_item);
         connect(m_act_reload_schedule.get(), &QAction::triggered, this, &TrackGridPanel::reload_schedule);
 
+        connect(m_act_show_pointers.get(), &QAction::triggered, this, &TrackGridPanel::show_pointers);
+
         menu.addAction(m_act_move_up.get());
         menu.addAction(m_act_move_down.get());
         menu.addAction(m_act_make_current.get());
         menu.addAction(m_act_delete_item.get());
         menu.addSeparator();
         menu.addAction(m_act_reload_schedule.get());
+        menu.addSeparator();
+        menu.addAction(m_act_show_pointers.get());
 
         menu.exec(event->globalPos());
 
@@ -161,6 +178,22 @@ namespace OATS{
         emit dynamic_cast<OATS::ScheduleGridItem*>(parent())->reload_schedule(parent_ref(), index());
     }
 
+    void TrackGridPanel::show_pointers()
+    {
+        qDebug() << "  -------------------------------------------------------------- ";
+
+        if (m_schedule_item->prev_item() != nullptr)
+            qDebug() << "<== PREV Item: "  << m_schedule_item->prev_item()->audio()->title()->to_qstring();
+
+        qDebug() << " Item: "<< m_schedule_item->audio()->title()->to_qstring();
+
+        if (m_schedule_item->next_item() != nullptr)
+            qDebug() << " ==> NEXT Item: " << m_schedule_item->next_item()->audio()->title()->to_qstring();
+
+        qDebug() << "  -------------------------------------------------------------- ";
+
+    }
+
     void TrackGridPanel::update_artist(const QString title)
     {
         m_artist_label->setText(title);
@@ -191,6 +224,16 @@ namespace OATS{
         if (schedule_item->schedule_type() == OATS::ScheduleType::HOUR_HEADER) {
             m_artist_label->setText("");
             m_duration_label->setText("");
+
+            if (schedule_item->hour() == QTime::currentTime().hour()) {
+
+                setStyleSheet( R"(QFrame#TrackPanel{
+                      border: 1px solid #ff4d4d;
+                      border-radius: 6px;
+                      /*box-shadow: 0px 0px 12px 2px rgba(255, 0, 0, 0.7);*/
+                      }
+                    )");
+            }
         }
 
 
@@ -233,6 +276,7 @@ namespace OATS{
             setStyleSheet("background-color: #fb1d04");
             m_artist_label->setText(m_artist_label->text()+": ERROR - FILE NOT FOUND");
         }
+
 
     }
 

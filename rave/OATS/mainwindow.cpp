@@ -248,8 +248,8 @@ MainWindow::MainWindow(QWidget *parent)
     m_cart_panel = std::make_unique<OATS::CartPanel>();
     ui->vlCart->addWidget(m_cart_panel.get());
 
-    qInfo() << "Start timers...";
-    start_timers();
+    // qInfo() << "Start timers...";
+    // start_timers();
 
     m_audio_player = std::make_shared<AUDIO::AudioPlayer>();
     connect(m_audio_player.get(), &AUDIO::AudioPlayer::end_of_play, this, &MainWindow::end_of_play);
@@ -322,7 +322,16 @@ MainWindow::MainWindow(QWidget *parent)
 
     setWindowTitle("Raven - OATS");
 
-    log_info("App load-up. Done.");
+    m_current_hour = QTime::currentTime().hour();
+
+    log_info("Starting timers...");
+
+    start_timers();
+
+    QString load_msg = QString("OATS started. Date: %1 - Time: %2")
+                           .arg(QDate::currentDate().toString("dd-MM-yyyy"))
+                           .arg(QTime::currentTime().toString("hh:mm"));
+    log_info(load_msg);
 
     //QMainWindow::showFullScreen();
 }
@@ -761,22 +770,19 @@ void MainWindow::load_schedule(QDate date, int hr)
     fetch_temp_data(hr);
 #endif
 
-    qInfo() << "Going to make playlist...";
+    log_info("Make playlist grid...");
 
     make_playlist_grid();
 
-    qInfo() << "Playlist done.";
+    log_info("Playlist grid done.");
 
-    // TODO: Fix this method
     set_current_play_item();
-
-    //move_top_current_hour();
 
     connect(ui->gridScroll, &QScrollBar::valueChanged, this, &MainWindow::scroll_changed);
 
     go_to_current_hour();
 
-    qInfo() << "Loading schedule...done.";
+   log_info("Loading schedule...done.");
 
 }
 
@@ -846,6 +852,7 @@ void MainWindow::fetch_data_from_db(QDate date, int hr)
     QStringList hours;
 
     provider->cache()->first();
+
     do{
 
         auto sched_item = std::make_unique<OATS::ScheduleItem>();
@@ -861,7 +868,6 @@ void MainWindow::fetch_data_from_db(QDate date, int hr)
         {
            // Initialize the current playing item with the first item
            // in the current hour.
-
             m_current_playing_item.item = sched_item.get();
             m_current_playing_item.schedule_index = sched_item->index();
             m_current_playing_item.grid_index = 0;
@@ -888,6 +894,7 @@ void MainWindow::fetch_data_from_db(QDate date, int hr)
 
                 item_duration += comm_duration;
 
+
                 m_schedule_items.push_back(std::move(sched_item));
             }
         }else{
@@ -901,6 +908,22 @@ void MainWindow::fetch_data_from_db(QDate date, int hr)
                 QTime item_time = sched_item->schedule_time().addMSecs(total_duration);
                 sched_item->set_current_time(total_duration);
                 sched_item->set_schedule_time(item_time);
+
+                if (m_schedule_items.size()-1 <= 0) {
+                    // If no items before this item - previous item is itself!
+                    sched_item->set_prev_item(sched_item.get());
+                }
+
+                if (m_schedule_items.size()-1 > 0) {
+                    // This item - previous item is the schedule items - 1
+                    sched_item->set_prev_item(m_schedule_items[m_schedule_items.size()-1].get());
+
+                    // Previous item - next schedule item is the this item
+                    m_schedule_items[m_schedule_items.size()-1]->set_next_item(sched_item.get());
+                }
+
+                // This item - next schedule item is itself
+                sched_item->set_next_item(sched_item.get());
 
                 m_schedule_items.push_back(std::move(sched_item));
         }
@@ -1223,6 +1246,20 @@ void MainWindow::make_playlist_grid()
 
 }
 
+void MainWindow::highlight_current_hour_header()
+{
+    for (int i=0; i < MAX_GRID_ITEMS; ++i)
+    {
+        auto si = schedule_item(i);
+
+        if (si->schedule_type() == OATS::ScheduleType::HOUR_HEADER){
+            si->notify();
+        }
+
+    }
+
+}
+
 
 
 OATS::ScheduleItem* MainWindow::schedule_item(int index)
@@ -1353,11 +1390,21 @@ void MainWindow::play_c_button()
 
 void MainWindow::stop_c_button()
 {
+
     if (m_outputC->panel_status() == OATS::PanelStatus::PLAYING)
     {
+        m_outputC->set_panel_status(OATS::PanelStatus::STOP);
+        m_outputC->schedule_item()->set_item_status(OATS::ItemStatus::STOP);
         m_outputC->schedule_item()->set_transition_type(OATS::TransitionType::STOP);
         m_jingle_player->stop_play();
+        m_outputC->set_start_trigger_tick_stamp(-1);
 
+        m_outputC->reset_play_button();
+        m_outputC->reset_stop_button();
+        m_outputC->set_forced_fade_out(false);
+
+        m_outputC->update_progress_bar(0);
+        m_outputC->clear_panel();
 
         QString audio_name = m_outputC->schedule_item()->audio()->title()->to_qstring();
         QString filename = m_outputC->schedule_item()->audio()->full_audio_filename();
@@ -1539,26 +1586,8 @@ void MainWindow::display_schedule(int grid_pos, int from_item_index)
         if (schedule->audio()->title()->value() == "")
             continue;
 
-        QTime schedule_time = schedule_time_at(from_item_index);
-
-        schedule->set_schedule_time(schedule_time);
-
-        //if (ch.empty()){
-        //}
-
-        /*
-        ch = schedule->play_channel();
-        std::cout << "Item Index: " << from_item_index << "  CH: " << ch << '\n';
-        if (prev_ch.empty()){
-            prev_ch = ch;
-        } else {
-            if (ch == prev_ch){
-                ch = (ch == ChannelA) ? ChannelB : ChannelA;
-            }
-            prev_ch = ch;
-        }
-        schedule->set_play_channel(ch);
-        */
+        //QTime schedule_time = schedule_time_at(from_item_index);
+        //schedule->set_schedule_time(schedule_time);
 
         m_schedule_grid[index]->set_subject(schedule);
 
@@ -1567,7 +1596,6 @@ void MainWindow::display_schedule(int grid_pos, int from_item_index)
     }
 
 }
-
 
 
 void MainWindow::reprint_schedule(int from_pos)
@@ -1600,36 +1628,37 @@ void MainWindow::recompute_time(int from_pos)
         play_channel = m_schedule_grid[from_pos]->schedule_item()->play_channel();
     }
 
+    int audio_duration = 0;
+    schedule_item(from_pos)->set_schedule_time(QTime::currentTime());
+
     for(int i=from_pos; i<MAX_GRID_ITEMS-1; ++i)
     {
         if (i > 0)
         {
-
-            auto prev_schedule_item = schedule_item(i-1);
-            //auto prev_schedule_item = m_schedule_grid[i-1]->schedule_item();
-
-            prev_schedule_time  = prev_schedule_item->schedule_time();
-
             auto current_schedule = schedule_item(i);
-            //auto current_schedule = m_schedule_grid[i]->schedule_item();
 
-            if (current_schedule->schedule_type() == OATS::ScheduleType::COMM)
+            if (current_schedule->schedule_type() == OATS::ScheduleType::COMM
+                || current_schedule->schedule_type() == OATS::ScheduleType::HOUR_HEADER)
                 continue;
 
-
-            if (prev_schedule_item->schedule_type() != OATS::ScheduleType::HOUR_HEADER){
-                new_time = prev_schedule_time.addMSecs( prev_schedule_item->audio()->playable_duration() );
-                                        // prev_schedule_item->audio()->duration()->value() -
-                                        // prev_schedule_item->audio()->end_marker()->value());
-            }else{
+            if (!prev_schedule_time.isValid()) {
                 new_time = current_schedule->schedule_time();
+            } else {
+                new_time = prev_schedule_time;
             }
 
+            new_time = new_time.addMSecs(audio_duration);
+
             play_channel = (play_channel == ChannelA) ? ChannelB : ChannelA;
+
             current_schedule->set_play_channel(play_channel);
             current_schedule->set_schedule_time(new_time);
+
             m_schedule_grid[i]->schedule_item()->set_schedule_time(new_time);
             m_schedule_grid[i]->set_subject(current_schedule);
+
+            audio_duration = current_schedule->audio()->playable_duration();
+            prev_schedule_time = current_schedule->schedule_time();
         }
     }
 }
@@ -1647,9 +1676,6 @@ QTime MainWindow::schedule_time_at(int index)
 
     if (prev_schedule_item->schedule_type() != OATS::ScheduleType::HOUR_HEADER){
         new_time = prev_schedule_item->schedule_time().addMSecs( prev_schedule_item->audio()->playable_duration());
-            // prev_schedule_item->audio()->duration()->value() -
-            // prev_schedule_item->audio()->end_marker()->value()
-            // );
     }else{
         new_time = curr_schedule_item->schedule_time();
     }
@@ -1711,7 +1737,6 @@ void MainWindow::go_to_current_hour()
 
     scroll_changed(0);
 
-
 }
 
 
@@ -1745,9 +1770,14 @@ void MainWindow::play_jingle(OATS::Jingle* jingle)
 
 void MainWindow::stop_all_jingles()
 {
+    stop_c_button();
+
+    /*
     m_outputC->set_panel_status(OATS::PanelStatus::STOP);
     m_outputC->schedule_item()->set_item_status(OATS::ItemStatus::STOP);
     m_jingle_player->stop_play();
+    */
+
 }
 
 void MainWindow::move_top_current_hour()
@@ -2268,6 +2298,13 @@ void MainWindow::status_timer()
     int remaining{0};
     auto trigger_ticker = m_audio_tool.get_tick_count();
 
+    // Check if hour has changed, highlight hour header
+    if (m_current_hour != QTime::currentTime().hour()){
+        highlight_current_hour_header();
+        m_current_hour = QTime::currentTime().hour();
+    }
+
+
     switch (m_outputA->panel_status())
     {
      case OATS::PanelStatus::STOP:
@@ -2488,17 +2525,12 @@ OATS::ScheduleItem* MainWindow::find_next_schedule_item(OATS::ScheduleItem* curr
 
     auto index = index_of(current_item->schedule_ref());
 
-    qDebug() << "Index of current item: " << index;
-
-
     if (index > 0 )
         index += 1;
 
     for(int i=index; i < m_schedule_items.size()-1; ++i)
     {
         auto next_item = schedule_item(i);
-
-        qDebug() << "Next Item Audio:  " << next_item->audio()->title()->to_qstring();
 
         // Skip items with errors
         if (next_item->item_status() == OATS::ItemStatus::ERROR_01)
@@ -2507,10 +2539,6 @@ OATS::ScheduleItem* MainWindow::find_next_schedule_item(OATS::ScheduleItem* curr
         // Skip hour headers
         if (next_item->schedule_type()== OATS::ScheduleType::HOUR_HEADER)
             continue;
-
-
-        qDebug() << "Current Item Sched Time: " << current_item->schedule_time().toString("hh:mm:ss");
-        qDebug() << "Next Item Sched Time: " << next_item->schedule_time().toString("hh:mm:ss");
 
         if (next_item->schedule_time() > current_item->schedule_time()) {
             next_schedule_item = next_item;
@@ -2950,7 +2978,9 @@ void MainWindow::play_audio(OATS::OutputPanel* op)
 
         }
 
-        display_schedule();
+        recompute_time(grid_index);
+
+        //display_schedule(grid_index, grid_index);
 
         //m_current_playing_item.item->set_play_channel(temp_play_channel);
 
@@ -2958,9 +2988,7 @@ void MainWindow::play_audio(OATS::OutputPanel* op)
         //                                              op->panel_name());
         m_now_play_widget->setTitle(m_current_playing_item.item->audio()->title()->to_qstring());
 
-
         broadcast_player_mode(OATS::PlayerMode::Playing);
-
 
     }
 
@@ -3369,15 +3397,12 @@ void MainWindow::item_move_up(int schedule_ref, int grid_pos)
         return;
 
     int index = index_of(schedule_ref);
-    auto si = schedule_item(index);
+    auto item_to_move = schedule_item(index);
 
     auto prev_si = schedule_item(index-1);
 
-    // if (m_player_mode == OATS::PlayerMode::Playing)
-    //     prev_si->set_item_status(si->item_status());
-
     // Block going on top of a playing item
-    if ((si->item_status() == OATS::ItemStatus::CUED) &&
+    if ((item_to_move->item_status() == OATS::ItemStatus::CUED) &&
         (prev_si->item_status() == OATS::ItemStatus::PLAYING)){
 
         QMessageBox::information(this, tr("OATS"),
@@ -3388,12 +3413,25 @@ void MainWindow::item_move_up(int schedule_ref, int grid_pos)
 
     std::iter_swap(m_schedule_items.begin()+index, m_schedule_items.begin()+(index-1));
 
-    recompute_time(grid_pos);
-
     m_schedule_grid[grid_pos]->set_subject(schedule_item(index));
     m_schedule_grid[grid_pos-1]->set_subject(schedule_item(index-1));
 
     cue_item();
+
+    recompute_time(0);
+
+    // Set pointer links
+    int new_index = index_of(schedule_ref);
+    if (new_index-1 <= 0 ) {
+        item_to_move->set_prev_item(item_to_move);
+        item_to_move->set_next_item(m_schedule_items[new_index+1].get());
+    } else {
+        item_to_move->set_prev_item(m_schedule_items[new_index-1].get());
+        item_to_move->set_next_item(m_schedule_items[new_index+1].get());
+        m_schedule_items[index]->set_next_item(m_schedule_items[index+1].get());
+        m_schedule_items[new_index-1]->set_next_item(item_to_move);
+        m_schedule_items[new_index+1]->set_prev_item(item_to_move);
+    }
 
 }
 
@@ -3413,38 +3451,33 @@ void MainWindow::item_move_down(int schedule_ref, int grid_pos)
 
     auto next_si = schedule_item(next_index);
 
-    // auto after_next_index = next_index + 1;
-    // if (after_next_index < m_schedule_items.size()-1){
-    //     auto after_next_item = schedule_item(after_next_index);
-    //     after_next_item->set_item_status(OATS::ItemStatus::WAITING);
-    // }
-
-    auto temp_status = next_si->item_status();
-
-    // if (m_player_mode == OATS::PlayerMode::Playing) {
-    //     if (item_to_move->item_status() == OATS::ItemStatus::CUED)
-    //         item_to_move->set_item_status(OATS::ItemStatus::WAITING);
-
-    //     // next_si->set_item_status(item_to_move->item_status());
-    //     // item_to_move->set_item_status(temp_status);
-    // }
+    //auto temp_status = next_si->item_status();
 
     if (next_si->item_status() == OATS::ItemStatus::PLAYING) {
         item_to_move->set_item_status(OATS::ItemStatus::CUED);
     }
 
-
     std::iter_swap(m_schedule_items.begin()+index, m_schedule_items.begin()+(index+1));
-
-    recompute_time(grid_pos);
 
     m_schedule_grid[grid_pos]->set_subject(schedule_item(index));
     m_schedule_grid[grid_pos+1]->set_subject(schedule_item(index+1));
 
-
     cue_item();
 
-    //display_schedule();
+    recompute_time(0);
+
+    // Set pointer links
+    int new_index = index_of(schedule_ref);
+    if (new_index+1 > m_schedule_items.size() ) {
+        item_to_move->set_prev_item(m_schedule_items[new_index-1].get());
+        item_to_move->set_next_item(item_to_move);
+    } else {
+        item_to_move->set_prev_item(m_schedule_items[new_index-1].get());
+        item_to_move->set_next_item(m_schedule_items[new_index+1].get());
+        m_schedule_items[index]->set_prev_item(m_schedule_items[index-1].get());
+        m_schedule_items[index]->set_next_item(item_to_move);
+        m_schedule_items[new_index+1]->set_prev_item(item_to_move);
+    }
 
 
 }
@@ -3491,6 +3524,7 @@ void MainWindow::make_item_current(int schedule_ref, int grid_pos)
     //int item_duration = si->audio()->duration()->value();
     int item_duration = si->audio()->playable_duration();
 
+    si->set_schedule_time(QTime::currentTime());
     si->set_item_status(OATS::ItemStatus::CUED);
     si->set_schedule_time(curr_time);
     si->set_schedule_time(curr_time.addMSecs(item_duration));
@@ -3507,7 +3541,8 @@ void MainWindow::make_item_current(int schedule_ref, int grid_pos)
     int i = index_of(si->schedule_ref());
     schedule_item(i)->set_play_channel(ChannelA);
 
-    display_schedule(0, i);
+    recompute_time(grid_pos);
+    display_schedule(grid_pos, i);
 
 }
 
@@ -3542,7 +3577,6 @@ void MainWindow::grid_clicked(int schedule_ref, int grid_pos)
 
 void MainWindow::delete_schedule_item(int schedule_ref, int grid_pos)
 {
-
     int index = index_of(schedule_ref);
 
     auto si = schedule_item(index);
@@ -3550,7 +3584,6 @@ void MainWindow::delete_schedule_item(int schedule_ref, int grid_pos)
     // We don't delete a played item!
     if (si->item_status()== OATS::ItemStatus::PLAYED)
         return;
-
 
     // We don't delete commercials and hour headers
     if (si->schedule_type()==OATS::ScheduleType::COMM ||
@@ -3584,28 +3617,29 @@ void MainWindow::delete_schedule_item(int schedule_ref, int grid_pos)
         if (m_current_playing_item.item != nullptr)
             cue_item();
     }
+
+    if (index == 0) {
+        m_schedule_items[index]->set_prev_item(m_schedule_items[index].get());
+        m_schedule_items[index]->set_next_item(m_schedule_items[index+1].get());
+    } else {
+        m_schedule_items[index]->set_prev_item(m_schedule_items[index-1].get());
+        m_schedule_items[index]->set_next_item(m_schedule_items[index+1].get());
+        m_schedule_items[index-1]->set_next_item(m_schedule_items[index].get());
+        m_schedule_items[index+1]->set_prev_item(m_schedule_items[index].get());
+    }
+
+
 }
 
 void MainWindow::reload_schedule(int schedule_ref, int grid_pos)
 {
-//    int index = index_of(schedule_ref);
-    qDebug() << "Items Size: "<< m_schedule_items.size();
-    qDebug() << "Schedule Ref: "<< schedule_ref;
-    qDebug() << "Grid Max: "<<ui->gridScroll->maximum();
-    qDebug() << "Grid Scroll Value: "<< ui->gridScroll->value();
-
     auto si = schedule_item(schedule_ref);
 
     auto erased = std::erase_if(m_schedule_items, [&](const auto& item){ return (item->hour() >= si->hour()); });
 
     fetch_data_from_db(QDate::currentDate(), si->hour());
 
-    //ui->gridScroll->setValue(ui->gridScroll->value());
     display_schedule(grid_pos, schedule_ref);
-
-    for (int i=schedule_ref; i <= m_schedule_items.size()-1; ++i){
-        qDebug() << "SREF: " << m_schedule_items[i]->schedule_ref();
-    }
 
 }
 
@@ -3660,6 +3694,9 @@ void MainWindow::load_item(int schedule_ref, int grid_pos)
         return;
 
     auto item_at_cursor = m_schedule_grid[grid_pos]->schedule_item();
+
+    if (item_at_cursor->item_status() == OATS::ItemStatus::CUED)
+        item_at_cursor->set_item_status(OATS::ItemStatus::WAITING);
 
     auto new_item = std::make_unique<OATS::ScheduleItem>();
 
@@ -3716,32 +3753,84 @@ void MainWindow::load_item(int schedule_ref, int grid_pos)
 
     QTime new_item_schedule_time = new_item->schedule_time();
 
-
+    //--- Lambda::insert_schedule_item  ---
+    //---
     auto insert_schedule_item = [&](OATS::ScheduleType s_type){
         int insert_pos = -1;
-        insert_pos = index_of(schedule_ref)+1;
+
+        if (s_type == OATS::ScheduleType::HOUR_HEADER) {
+            insert_pos = index_of(schedule_ref)+1;
+        } else {
+
+            // If you drop on top of a plying item, take the new item below the playing item
+            if (item_at_cursor->item_status() == OATS::ItemStatus::PLAYING) {
+
+                insert_pos = index_of(schedule_ref)+1;
+
+            } else {
+
+                insert_pos = index_of(schedule_ref); //+1;
+
+            }
+
+        }
+
+        OATS::ScheduleItem* sched_item(new_item.get());
 
         auto it = m_schedule_items.begin()+insert_pos;
         m_schedule_items.insert(it,  std::move(new_item));
 
-        ui->gridScroll->setSliderPosition(ui->gridScroll->value()+1);
+
+        // ---- Set Pointer Links ----
+        auto index = index_of(sched_item->schedule_ref()) ;
+        if (index == 0) {
+            // If no items before this item - previous item is itself!
+            sched_item->set_prev_item(sched_item);
+        } else {
+            sched_item->set_prev_item(m_schedule_items[index-1].get());
+        }
+
+        if (m_schedule_items.size() > index) {
+
+            // Check if we are at the top of the list
+            if (index-1 > 0 ) {
+                sched_item->set_prev_item(m_schedule_items[index-1].get());
+                m_schedule_items[index-1]->set_next_item(sched_item);
+            } else {
+                sched_item->set_prev_item(sched_item);
+            }
+
+            if (index+1 < m_schedule_items.size()) {
+                sched_item->set_next_item(m_schedule_items[index+1].get());
+                m_schedule_items[index+1]->set_prev_item(sched_item);
+            } else {
+                sched_item->set_next_item(sched_item);
+            }
+
+       }
+       // End -- Pointer links ----
+
     };
+    // End: Insert_schedule_item
 
     insert_schedule_item(item_at_cursor->schedule_type());
 
-    recompute_time(grid_pos);
-
     if (new_item_schedule_time > m_current_playing_item.item->schedule_time()) {
+        qDebug() << "load_item::new_item_schedule_time > m_current_playing_item.item->schedule_time() ";
        display_schedule();
     }
-
 
     ui->gridScroll->setMinimum(0);
     ui->gridScroll->setMaximum(m_schedule_items.size() - MAX_GRID_ITEMS);
 
     cue_item();
 
+    recompute_time(0);
+
     broadcast_player_mode(m_player_mode);
+
+    // Set pointer links
+
 
 }
 
@@ -3759,17 +3848,10 @@ void MainWindow::cue_item()
         return;
     }
 
-    qDebug() << " --------------------------------------";
-    qDebug() << "^^  Current Playing Item: " << m_current_playing_item.item->audio()->title()->to_qstring();
-    qDebug() << ">>> Next Schedule Item  : " << next_schedule_item->audio()->title()->to_qstring();
-    qDebug() << " --------------------------------------";
-
     if (m_current_playing_item.item != next_schedule_item) {
         int next_index = index_of(next_schedule_item->schedule_ref());
 
         next_schedule_item->set_index(next_index);
-
-        qDebug() << "Current Playing Item: "<< m_current_playing_item.output_panel->panel_name() << '\n';
 
         if (m_current_playing_item.output_panel->panel_name() == "A" ) {
           schedule_item(next_index)->set_play_channel(ChannelB);
@@ -4117,8 +4199,6 @@ void MainWindow::play_started()
 
 void MainWindow::play_item_index(int grid_index, int schedule_id, int index)
 {
-    qDebug() << "Grid Index: " << grid_index << "Schedule ID: " << schedule_id << "Audio Index: " << index;
-
     if (!m_comm_breaks.contains(schedule_id))
         return;
 
@@ -4130,9 +4210,10 @@ void MainWindow::play_item_index(int grid_index, int schedule_id, int index)
 
 void MainWindow::jingle_end_of_play()
 {
-    m_jingle_player->stop_play();
     emit output_C_stopped();
     qDebug() << "Stopped jingle player";
+    stop_c_button();
+    // m_jingle_player->stop_play();
 }
 
 void MainWindow::close_window()

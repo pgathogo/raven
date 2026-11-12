@@ -151,7 +151,8 @@ namespace OATS
         qreal m_level = 0.0;
         qreal m_phase = 0.0;
         int m_durationMs = 0;
-        QColor m_drainColor = QColor(0x9e, 0xc7, 0x47);
+        //QColor m_drainColor = QColor(0x9e, 0xc7, 0x47);
+        QColor m_drainColor = QColor(0x00, 0xB4, 0xD8);
 
         // Font
         QFont fittedFont(const QRect &textRect) const;
@@ -236,6 +237,8 @@ namespace OATS
         void load_audio();
 
     private:
+        void stop_drain();
+
         std::unique_ptr<QVBoxLayout> m_main_layout;
         std::unique_ptr<QHBoxLayout> m_pager_layout;
 
@@ -253,7 +256,7 @@ namespace OATS
 
         std::vector<std::unique_ptr<Jingle>> m_jingles;
 
-        std::vector<std::vector<std::unique_ptr<GridButton>>> m_grid_buttons;
+        std::vector<std::vector<GridButton*>> m_grid_buttons;
 
         std::map<int, std::map<int, std::map<int, std::unique_ptr<Jingle>>>> m_grid_cells;
 

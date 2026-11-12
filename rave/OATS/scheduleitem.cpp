@@ -37,6 +37,8 @@ QDebug operator<<(QDebug qd, ScheduleItem& si)
         ,m_transition_type{OATS::TransitionType::MIX}
         ,m_audio{nullptr}
         ,m_db_update_status{OATS::DBUpdateStatus::None}
+        ,m_prev_item{nullptr}
+        ,m_next_item{nullptr}
     {
     }
 
@@ -73,6 +75,9 @@ QDebug operator<<(QDebug qd, ScheduleItem& si)
         m_current_time = other.m_current_time;
         //Audio m_audio;
         m_audio = other.m_audio;
+
+        m_prev_item = other.m_prev_item;
+        m_next_item = other.m_next_item;
 
         return *this;
 
@@ -460,5 +465,28 @@ QDebug operator<<(QDebug qd, ScheduleItem& si)
     {
         return m_player_mode;
     }
+
+    void ScheduleItem::set_prev_item(ScheduleItem* item)
+    {
+        m_prev_item = item;
+    }
+
+    void ScheduleItem::set_next_item(ScheduleItem* item)
+    {
+        m_next_item = item;
+    }
+
+    ScheduleItem* ScheduleItem::prev_item()
+    {
+        return m_prev_item;
+
+    }
+
+    ScheduleItem* ScheduleItem::next_item()
+    {
+        return m_next_item;
+
+    }
+
 
 }
