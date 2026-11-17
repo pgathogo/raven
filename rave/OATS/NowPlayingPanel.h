@@ -13,10 +13,11 @@ public:
 public slots:
     void setTitle(const QString &title);
     void setPlayMode(const QString &mode);
+    void on_keep_current(bool);
 
 signals:
     void goCurrentClicked(bool);
-    void keepCurrentClicked(bool);
+    void keep_current(bool);
 
 private:
     QLabel *m_modeLabel;

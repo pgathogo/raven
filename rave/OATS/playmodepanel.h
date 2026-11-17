@@ -22,12 +22,15 @@ namespace OATS {
         QPushButton* go_current_button();
         bool keep_current_checked();
         void update_ouput_status_label(OATS::PlayMode, const QString);
+
     signals:
         void go_current();
         void keep_current(bool);
+
     private slots:
         void go_current_clicked();
         void keep_current_clicked();
+
     private:
         void flash_status_label();
         void set_playing_status_style();

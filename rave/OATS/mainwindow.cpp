@@ -93,9 +93,6 @@ MainWindow::MainWindow(QWidget *parent)
 {
     ui->setupUi(this);
 
-    // m_current_cued_item.item = nullptr;
-    // m_current_playing_item.item = nullptr;
-
     m_current_cued_item = CurrentCuedItem();
     m_current_playing_item = CurrentPlayItem();
 
@@ -131,11 +128,11 @@ MainWindow::MainWindow(QWidget *parent)
 
     load_schedule(QDate::currentDate(), prev_dtime.time().hour());
 
-    log_info("Set playout widgets.");
+    log_info("Set up playout widgets...");
 
     set_playout_widgets();
 
-    log_info("Going to compute schedule time.");
+    log_info("Compute schedule timings...");
 
     if (m_current_playing_item.item == nullptr){
         log_info(" ** NULL WHY **");
@@ -154,7 +151,7 @@ MainWindow::MainWindow(QWidget *parent)
     // connect(m_play_mode_panel.get(), &OATS::PlayModePanel::keep_current, this, &MainWindow::keep_current);
 
     connect(m_now_play_widget, &NowPlayingPanel::goCurrentClicked, this, &MainWindow::go_current);
-    connect(m_now_play_widget, &NowPlayingPanel::keepCurrentClicked, this, &MainWindow::keep_current);
+    connect(m_now_play_widget, &NowPlayingPanel::keep_current, this, &MainWindow::keep_current);
 
     connect(m_dtw.get(), &OATS::DateTimeWidget::time_updated, this, &MainWindow::time_updated);
 
@@ -1702,12 +1699,29 @@ void MainWindow::scroll_changed(int new_pos)
 
 void MainWindow::go_current(bool clicked)
 {
+
     if (m_current_playing_item.grid_index > 0)
     {
-       std::rotate(m_schedule_items.begin(), m_schedule_items.begin() + m_current_playing_item.grid_index, m_schedule_items.end());
+       std::rotate(m_schedule_items.begin(),
+                    m_schedule_items.begin() + m_current_playing_item.grid_index,
+                    m_schedule_items.end());
+
        display_schedule();
        m_current_playing_item.grid_index = 0;
+
+       // Set pointer links
+       int current_index = index_of(m_current_playing_item.item->schedule_ref());
+
+       qDebug() << "Go Current::current item index = " << current_index;
+
+       if (current_index-1 <= 0) {
+           m_current_playing_item.item->set_prev_item(m_current_playing_item.item);
+           m_current_playing_item.item->set_next_item(m_schedule_items[current_index+1].get());
+           m_schedule_items[current_index+1]->set_prev_item(m_current_playing_item.item);
+       }
+
     }
+       cue_item();
 }
 
 
@@ -1742,8 +1756,10 @@ void MainWindow::go_to_current_hour()
 
 void MainWindow::keep_current(bool checked)
 {
-    if (checked)
-        go_current(true);
+    qDebug() << "Keep current... " <<checked;
+    go_current(checked);
+    m_keep_current = checked;
+
 }
 
 void MainWindow::play_jingle(OATS::Jingle* jingle)
@@ -1797,7 +1813,7 @@ void MainWindow::move_top_current_hour()
         ui->gridScroll->setValue(index+2);
     }
 
-     std::rotate(m_schedule_items.begin(), m_schedule_items.begin()+index, m_schedule_items.end());
+     std::rotate( m_schedule_items.begin(), m_schedule_items.begin()+index, m_schedule_items.end() );
      display_schedule();
 }
 
@@ -1835,8 +1851,10 @@ void MainWindow::set_current_play_item()
 
 void MainWindow::time_updated()
 {
-    if (m_play_mode_panel->keep_current_checked())
-        go_current(true);
+   // if (m_play_mode_panel->keep_current_checked())
+    if (m_keep_current) {
+       go_current(true);
+    }
 
 }
 
@@ -2485,6 +2503,12 @@ void MainWindow::status_timer()
 
     }
 
+    if (m_keep_current) {
+
+       //qDebug() << "Keep current is TRUE.";
+       go_current(true);
+    }
+
 }
 
 void MainWindow::on_calc_time_stats()
@@ -2975,17 +2999,10 @@ void MainWindow::play_audio(OATS::OutputPanel* op)
             }else {
                 qDebug() << " *[ ALERT ] - DARN next_schedule_item is a NULLPTR ";
             }
-
         }
 
         recompute_time(grid_index);
 
-        //display_schedule(grid_index, grid_index);
-
-        //m_current_playing_item.item->set_play_channel(temp_play_channel);
-
-        // m_play_mode_panel->update_ouput_status_label(OATS::PlayMode::Playing,
-        //                                              op->panel_name());
         m_now_play_widget->setTitle(m_current_playing_item.item->audio()->title()->to_qstring());
 
         broadcast_player_mode(OATS::PlayerMode::Playing);
@@ -3541,7 +3558,13 @@ void MainWindow::make_item_current(int schedule_ref, int grid_pos)
     int i = index_of(si->schedule_ref());
     schedule_item(i)->set_play_channel(ChannelA);
 
+    m_scrollbar_current_value = grid_pos;
+
+    qDebug() << "GRID POSITION: " << grid_pos << "SROLL POS: " << ui->gridScroll->value() << "M_SCROLL_POSITION: "<< m_scrollbar_current_value;
+
     recompute_time(grid_pos);
+    //scroll_changed(grid_pos+1);
+    ui->gridScroll->setValue(grid_pos+1);
     display_schedule(grid_pos, i);
 
 }

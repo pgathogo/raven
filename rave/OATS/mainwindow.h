@@ -320,8 +320,8 @@ private slots:
 
 
     void go_current(bool);
-    void go_to_current_hour();
     void keep_current(bool);
+    void go_to_current_hour();
     void play_jingle(OATS::Jingle*);
     void stop_all_jingles();
     //void play_jingle(const QString);
@@ -459,6 +459,8 @@ private:
     OATS::PlayerMode m_player_mode { OATS::PlayerMode::Stop};
 
     int m_current_hour;
+
+    bool m_keep_current{false};
 
 };
 

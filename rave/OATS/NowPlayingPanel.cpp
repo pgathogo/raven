@@ -37,11 +37,11 @@ NowPlayingPanel::NowPlayingPanel(QWidget *parent)
     m_titleLabel = new QLabel;
     m_titleLabel->setAlignment(Qt::AlignCenter);
     m_titleLabel->setStyleSheet(
-        "background:transparent; color:#f4f8ff; font-size:26px; font-weight:500;");
+        "background:transparent; color:#f4f8ff; font-size:26px; font-weight:bold;");
 
     auto *goBtn   = new QPushButton(tr("Go Current"));
 
-    //auto *keepBtn = new QPushButton(tr("Keep Current"));
+    // auto *keepBtn = new QPushButton(tr("Keep Current"));
 
     QString box_color = "#ff3b5c";
     auto* box = new QGroupBox("Keep Current: ");
@@ -72,6 +72,8 @@ NowPlayingPanel::NowPlayingPanel(QWidget *parent)
     tog_keep_current->setStateTexts("On", "Off");
     tog_keep_current->setStateTextVisible(true);
 
+    connect(tog_keep_current, &ToggleButton::btn_toggled, this, &NowPlayingPanel::keep_current);
+
     hl_keep->addWidget(tog_keep_current);
 
 
@@ -82,7 +84,7 @@ NowPlayingPanel::NowPlayingPanel(QWidget *parent)
     // keepBtn->setCursor(Qt::PointingHandCursor);
 
     connect(goBtn,   &QPushButton::clicked, this, &NowPlayingPanel::goCurrentClicked);
-    // connect(keepBtn, &QPushButton::clicked, this, &NowPlayingPanel::keepCurrentClicked);
+    // connect(keepBtn, &QPushButton::clicked, this, &NowPlayingPanel::on_keep_current);
 
     auto *lay = new QHBoxLayout(card);
     //lay->setContentsMargins(18, 14, 18, 14);
@@ -98,6 +100,11 @@ NowPlayingPanel::NowPlayingPanel(QWidget *parent)
 
     setPlayMode(tr("Auto"));
     setTitle(tr("No audio playing"));
+}
+
+void NowPlayingPanel::on_keep_current(bool keep)
+{
+    emit keep_current( keep );
 }
 
 void NowPlayingPanel::setTitle(const QString &title)    { m_titleLabel->setText(title); }

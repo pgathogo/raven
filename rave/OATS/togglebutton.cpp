@@ -289,6 +289,8 @@ void ToggleButton::onToggled(bool checked)
     mGlowAnimation->setStartValue(mGlowStrength);
     mGlowAnimation->setEndValue(glowTarget());
     mGlowAnimation->start();
+
+    emit btn_toggled(checked);
 }
 
 void ToggleButton::setChecked(bool checked)

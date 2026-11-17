@@ -68,6 +68,9 @@ class ToggleButton : public QAbstractButton
     private slots:
         void onToggled(bool checked);
 
+    signals:
+        void btn_toggled(bool);
+
     private:
         int glowPadding() const;
         qreal glowTarget() const;
