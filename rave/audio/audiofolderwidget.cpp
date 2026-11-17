@@ -63,13 +63,13 @@ namespace AUDIO
              background-color: #b28900;
              /*color: #121A14;*/
              color: #FFFFFF;
-             font-weigh: bold;
+             font-weight: bold;
              }
 
             QTreeView::item:selected:!active {
              background-color: #b28900;
              color: #FFFFFF;
-             font-weigh: bold;
+             font-weight: bold;
              }
 
             QHeaderView::section {

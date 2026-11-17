@@ -222,6 +222,8 @@ private:
     void log_info(const QString msg) { Logger::info("MainWindow", msg);}
     void log_error(const QString msg) { Logger::error("MainWindow", msg);}
 
+    void style_ui();
+
     Ui::MainWindow *ui;
     QApplication* m_qapp;
     DataToolBar* m_artist_toolbar;
@@ -266,6 +268,8 @@ private:
     std::unique_ptr<QProcess> m_editor_process;
 
     CustomTreeView* m_custom_treeview;
+
+    QLabel* m_playing_audio;
 
 
 };

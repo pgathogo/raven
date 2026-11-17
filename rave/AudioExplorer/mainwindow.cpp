@@ -58,6 +58,7 @@ MainWindow::MainWindow(QApplication* qapp, const StationInfo& si,
     ,m_qapp{qapp}
     ,m_letter_filter_widget{nullptr}
     ,m_cut_folder_id{-1}
+    ,m_playing_audio{nullptr}
 {
     log_info("Start mainwindow...");
 
@@ -101,6 +102,8 @@ MainWindow::MainWindow(QApplication* qapp, const StationInfo& si,
     connect(ui->btnCut, &QPushButton::clicked, this, &MainWindow::cut_audio);
     connect(ui->btnPaste, &QPushButton::clicked, this, &MainWindow::paste_audio);
     connect(ui->btnDelete, &QPushButton::clicked, this, &MainWindow::delete_audio);
+
+    style_ui();
 
     track_toolbar_icons();
 
@@ -199,6 +202,9 @@ MainWindow::MainWindow(QApplication* qapp, const StationInfo& si,
     ui->tabWidget->setCurrentIndex(0);
     setWindowTitle(title);
 
+    m_playing_audio = new QLabel("");
+    ui->hlPlayItem->addWidget(m_playing_audio);
+
     log_info("Main window created successfully.");
 
 }
@@ -212,6 +218,47 @@ MainWindow::~MainWindow()
     delete m_artist_model;
     delete m_genre_model;
     delete m_folder_model;
+}
+
+void MainWindow::style_ui()
+{
+    ui->btnPlay->setStyleSheet(
+        "QToolButton:checked {"
+        "    background-color: #689f38;"
+        "    color: white;" // Optional: change text/icon color for contrast
+        "}"
+        );
+
+    QString tree_style (R"(
+            QTreeView::item:selected:active {
+             background-color: #dce775;
+             color: #121A14;
+             font-weight: bold;
+             }
+            QTreeView::item:selected:!active {
+             background-color: #dce775;
+             color: #121A14;
+             font-weight: bold;
+             }
+            )"
+        );
+
+    QString table_style (R"(
+            QTableView::item:selected:active {
+             background-color: #dce775;
+             color: #121A14;
+             font-weight: bold;
+             }
+            QTableView::item:selected:!active {
+             background-color: #dce775;
+             color: #121A14;
+             font-weight: bold;
+             }
+            )"
+        );
+
+    ui->tvFolders->setStyleSheet(tree_style);
+    ui->tvTracks->setStyleSheet(table_style);
 }
 
 void MainWindow::attach_folder_model()
@@ -399,13 +446,13 @@ void MainWindow::track_context_menu(const QPoint& pos)
     QMenu context_menu("Context Menu", ui->tvTracks);
 
     QAction actPlay("Play audio", ui->tvTracks);
-    connect(&actPlay, &QAction::triggered, this, &MainWindow::play_audio);
+    connect(&actPlay, &QAction::triggered, this, &MainWindow::play_btn_clicked);
 
     QAction actStop("Stop play", ui->tvTracks);
     connect(&actPlay, &QAction::triggered, this, &MainWindow::stop_play);
 
-    QAction actCueEdit("Cue edit...", ui->tvTracks);
-    connect(&actCueEdit, &QAction::triggered, this, &MainWindow::cue_edit);
+    // QAction actCueEdit("Cue edit...", ui->tvTracks);
+    // connect(&actCueEdit, &QAction::triggered, this, &MainWindow::cue_edit);
 
     QAction actEditor("Audio editor...", ui->tvTracks);
     connect(&actEditor, &QAction::triggered, this, &MainWindow::audio_editor);
@@ -422,7 +469,7 @@ void MainWindow::track_context_menu(const QPoint& pos)
     context_menu.addAction(&actPlay);
     context_menu.addAction(&actStop);
     context_menu.addSeparator();
-    context_menu.addAction(&actCueEdit);
+    // context_menu.addAction(&actCueEdit);
     context_menu.addAction(&actEditor);
     context_menu.addSeparator();
     context_menu.addAction(&actCutAudio);
@@ -1307,9 +1354,10 @@ bool MainWindow::play_audio()
 
     m_audio_player->set_audio_file(af);
 
+    m_playing_audio->setText(audio->title()->to_qstring());
+
     connect(m_audio_player.get(), &AUDIO::AudioPlayer::end_of_play, this, &MainWindow::end_of_play);
     m_audio_player->play_audio(audio->full_audio_filename());
-
 
     return true;
 
@@ -1330,6 +1378,8 @@ void MainWindow::stop_play()
 {
     if (m_audio_player != nullptr)
         m_audio_player->stop_play();
+
+    m_playing_audio->setText("");
 }
 
 void MainWindow::end_of_play()
@@ -1337,6 +1387,7 @@ void MainWindow::end_of_play()
     qDebug() << "Play ended ...";
     ui->btnPlay->setChecked(false);
     ui->btnPlay->setText("Play");
+    m_playing_audio->setText("");
 }
 
 AUDIO::Audio* MainWindow::get_selected_audio()

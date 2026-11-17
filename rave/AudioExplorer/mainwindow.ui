@@ -391,6 +391,9 @@
          </layout>
         </item>
         <item>
+         <layout class="QHBoxLayout" name="hlPlayItem"/>
+        </item>
+        <item>
          <widget class="QTableView" name="tvTracks">
           <property name="editTriggers">
            <set>QAbstractItemView::EditTrigger::NoEditTriggers</set>

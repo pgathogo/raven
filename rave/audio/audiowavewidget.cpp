@@ -1,4 +1,6 @@
 #include <QHBoxLayout>
+#include <QGridLayout>
+#include <QButtonGroup>
 #include <QPushButton>
 #include <QComboBox>
 #include <QCheckBox>
@@ -11,7 +13,8 @@
 namespace AUDIO {
 
 // ToolBar
-WaveToolBar::WaveToolBar()
+WaveToolBar::WaveToolBar(WaveformWidget* wfw)
+    :m_wave_widget{wfw}
 {
     setupui();
 
@@ -74,6 +77,7 @@ void WaveToolBar::setupui()
     main_layout->addLayout(hl_row2);
 
     // ----- Marker controls ---------------
+    /*
     QHBoxLayout* hl_markers = new QHBoxLayout();
     hl_markers->addWidget(new QLabel("Audio Place Markers:"));
 
@@ -83,12 +87,62 @@ void WaveToolBar::setupui()
         connect(btn, &QPushButton::clicked, this, [this, i]{ emit arm_marker(i); });
         hl_markers->addWidget(btn);
     }
+
     main_layout->addLayout(hl_markers);
+    */
+
+    QButtonGroup* btn_group = new QButtonGroup(this);
+    btn_group->setExclusive(true);
+
+    QGridLayout* grid_markers = new QGridLayout;
+    int row = 0;
+    for (int i=0; i < WaveformWidget::MarkerCount; ++i) {
+        const auto type = static_cast<WaveformWidget::MarkerType>(i);
+        auto* btn = new QPushButton(WaveformWidget::markerName(type));
+        btn->setCheckable(true);
+        connect(btn, &QPushButton::clicked, this, [this, i]{ emit arm_marker(i); });
+        grid_markers->addWidget(btn, row, i);
+
+        btn_group->addButton(btn, i);
+    }
+
+    QString lbl_style = R"( "QLabel{
+              font-weight: bold;
+              font-size: 14px;
+           }
+         )";
+
+    row++;
+    for (int i=0; i < WaveformWidget::MarkerCount; ++i) {
+        const auto type = static_cast<WaveformWidget::MarkerType>(i);
+        QString marker_str =  QString("%1").arg(m_wave_widget->hasMarker(type) ?
+                                                   m_wave_widget->markerTimeString(type) :
+                                                   QString("--"));
+        QLabel* lblMarker = new QLabel(marker_str);
+        lblMarker->setStyleSheet(lbl_style);
+
+        m_marker_labels[type] = lblMarker;
+
+        grid_markers->addWidget(lblMarker, row, i, Qt::AlignCenter);
+    }
+
+    main_layout->addLayout(grid_markers);
 
     setLayout(main_layout);
 
 }
 
+void WaveToolBar::update_markers()
+{
+    for (int i=0; i < WaveformWidget::MarkerCount; ++i) {
+        const auto type = static_cast<WaveformWidget::MarkerType>(i);
+        QString marker_str =  QString("%1").arg(m_wave_widget->hasMarker(type) ?
+                                                   m_wave_widget->markerTimeString(type) :
+                                                   QString("--"));
+        m_marker_labels[type]->setText(marker_str);
+    }
+
+}
 
 
 AudioWaveWidget::AudioWaveWidget(QString audio_filepath)
@@ -100,9 +154,9 @@ AudioWaveWidget::AudioWaveWidget(QString audio_filepath)
 void AudioWaveWidget::setupui()
 {
     QVBoxLayout* main_layout = new QVBoxLayout;
-    WaveToolBar* tb = new WaveToolBar();
 
     m_wf = new WaveformWidget;
+    WaveToolBar* tb = new WaveToolBar(m_wf);
 
     connect(tb, &WaveToolBar::arm_marker, this, [this](int marker){
         const auto type = static_cast<WaveformWidget::MarkerType>(marker);
@@ -114,6 +168,7 @@ void AudioWaveWidget::setupui()
     auto* marker_info = new QLabel;
     marker_info->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
+    /*
     auto refresh_markers = [this, marker_info]{
         QStringList parts;
         for(int i = 0; i < WaveformWidget::MarkerCount; ++i) {
@@ -123,12 +178,13 @@ void AudioWaveWidget::setupui()
         }
         marker_info->setText(parts.join("   |   "));
     };
+    */
 
     // QHBoxLayout* marker_layout = new QHBoxLayout;
     // marker_layout->addWidget(marker_info);
     // marker_layout->setContentsMargins(50,0,0,0);
 
-    refresh_markers();
+    //refresh_markers();
 
     connect(tb, &WaveToolBar::play_pause_audio, m_wf, &WaveformWidget::togglePlayPause);
     connect(tb, &WaveToolBar::stop_audio, m_wf, &WaveformWidget::stop);
@@ -153,6 +209,9 @@ void AudioWaveWidget::setupui()
     connect(m_wf, &WaveformWidget::errorOccurred, [this](const QString& msg) {
         QMessageBox::warning(this, "Audio error: ", msg);
     });
+
+    connect(m_wf, &WaveformWidget::markerChanged, tb, &WaveToolBar::update_markers);
+
 
     main_layout->addWidget(tb);
     main_layout->addWidget(marker_info);

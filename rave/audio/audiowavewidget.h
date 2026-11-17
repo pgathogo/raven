@@ -4,6 +4,8 @@
 
 #include "WaveFormWidget.h"
 
+class QLabel;
+
 class WaveformWidget;
 
 namespace AUDIO {
@@ -12,7 +14,9 @@ class WaveToolBar : public QWidget
 {
     Q_OBJECT
 public:
-    WaveToolBar();
+    WaveToolBar(WaveformWidget*);
+public slots:
+    void update_markers();
 signals:
     void play_pause_audio();
     void stop_audio();
@@ -28,6 +32,9 @@ signals:
     void arm_marker(int);
 private:
     void setupui();
+
+    WaveformWidget* m_wave_widget;
+    std::map<WaveformWidget::MarkerType, QLabel*> m_marker_labels;
 };
 
 class AudioWaveWidget : public QWidget
