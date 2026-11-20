@@ -32,6 +32,7 @@ std::string BaseDatabaseManager::columnsForSelection(const BaseEntity& entity)
     return flds;
 }
 
+
 std::string BaseDatabaseManager::columnsForInsert(const BaseEntity &entity)
 {
     std::string cols{};
@@ -135,6 +136,7 @@ std::string BaseDatabaseManager::makeUpdateString(const BaseEntity& entity)
 
     return update_stmt;
 }
+
 
 PostgresDatabaseManager::PostgresDatabaseManager()
 {

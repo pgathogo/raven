@@ -16,6 +16,7 @@
 #include "relationmapper.h"
 
 
+class Field;
 class DatabaseManager;
 class Authentication;
 
@@ -112,6 +113,7 @@ public:
 
     void updateEntity(const BaseEntity&);
     void update_entity(const BaseEntity*);
+
     void deleteEntity(const BaseEntity& entity);
     void deleteEntityByValue(std::tuple<ColumnName, ColumnValue> value);
 

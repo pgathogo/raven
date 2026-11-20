@@ -32,6 +32,7 @@ TrackInfo::~TrackInfo()
 void TrackInfo::show_audio_info(const std::shared_ptr<AUDIO::Audio> audio, History& history)
 {
 
+    ui->lblTrackID->setText(QString::number(audio->id()));
     ui->lblTitle->setText(stoq(audio->title()->value()));
     ui->lblArtist->setText(stoq(audio->artist()->displayName()));
 
@@ -77,6 +78,7 @@ void TrackInfo::style_text()
         "QLabel{color: #FFFFFF;}"
         );
 
+    ui->txtTrackID->setStyleSheet(text_label_style);
     ui->txtTitle->setStyleSheet(text_label_style);
     ui->txtArtist->setStyleSheet(text_label_style);
     ui->txtClass->setStyleSheet(text_label_style);
@@ -84,6 +86,7 @@ void TrackInfo::style_text()
     ui->txtYear->setStyleSheet(text_label_style);
     ui->txtAudioFile->setStyleSheet(text_label_style);
 
+    ui->lblTrackID->setStyleSheet(value_label_style);
     ui->lblTitle->setStyleSheet(value_label_style);
     ui->lblArtist->setStyleSheet(value_label_style);
     ui->lblDuration->setStyleSheet(value_label_style);

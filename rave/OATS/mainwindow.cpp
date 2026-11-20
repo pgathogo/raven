@@ -144,13 +144,8 @@ MainWindow::MainWindow(QWidget *parent)
     setup_timers();
 
     ui->swMain->setCurrentIndex(0);
-//    ui->twLoad->setCurrentIndex(0);
 
-//    connect(ui->gridScroll, &QScrollBar::valueChanged, this, &MainWindow::scroll_changed);
-    // connect(m_play_mode_panel.get(), &OATS::PlayModePanel::go_current, this, &MainWindow::go_current);
-    // connect(m_play_mode_panel.get(), &OATS::PlayModePanel::keep_current, this, &MainWindow::keep_current);
-
-    connect(m_now_play_widget, &NowPlayingPanel::goCurrentClicked, this, &MainWindow::go_current);
+    connect(m_now_play_widget, &NowPlayingPanel::goCurrentClicked, this, &MainWindow::on_go_current);
     connect(m_now_play_widget, &NowPlayingPanel::keep_current, this, &MainWindow::keep_current);
 
     connect(m_dtw.get(), &OATS::DateTimeWidget::time_updated, this, &MainWindow::time_updated);
@@ -165,7 +160,6 @@ MainWindow::MainWindow(QWidget *parent)
         });
 
     //"background:transparent; color:#22d3ee; font-size:14px; font-weight:bold;"
-
     // ui->btnHome->setIcon(QIcon(":/images/icons/home03.png"));
     // ui->btnHome->setIconSize(QSize(100,40));
 
@@ -206,6 +200,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_control_buttons_group->addButton(ui->btnLoad);
 
     connect(ui->btnExit, &QPushButton::clicked, this, &MainWindow::close_window);
+
     // ui->btnExit->setIcon(QIcon(":/images/icons/exit01.png"));
     // ui->btnExit->setIconSize(QSize(100,40));
 
@@ -234,9 +229,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(ui->btnPrintSchedule, &QPushButton::clicked, this, &MainWindow::print_schedule);
 
 //    connect(ui->btnPrintCache, &QPushButton::clicked, this, [&](){m_audio_cache_manager->print_cache();});
-
     // Audio Library Page
-
 //    connect(ui->btnSearch, &QPushButton::clicked, this, &MainWindow::search_audio);
 
     m_track_browser = std::make_unique<AUDIO::TrackBrowser>();
@@ -1697,9 +1690,16 @@ void MainWindow::scroll_changed(int new_pos)
 
 
 
-void MainWindow::go_current(bool clicked)
+void MainWindow::on_go_current(bool clicked)
 {
+    go_current();
 
+    log_info("Go current clicked.");
+
+}
+
+void MainWindow::go_current()
+{
     if (m_current_playing_item.grid_index > 0)
     {
        std::rotate(m_schedule_items.begin(),
@@ -1712,8 +1712,6 @@ void MainWindow::go_current(bool clicked)
        // Set pointer links
        int current_index = index_of(m_current_playing_item.item->schedule_ref());
 
-       qDebug() << "Go Current::current item index = " << current_index;
-
        if (current_index-1 <= 0) {
            m_current_playing_item.item->set_prev_item(m_current_playing_item.item);
            m_current_playing_item.item->set_next_item(m_schedule_items[current_index+1].get());
@@ -1721,6 +1719,7 @@ void MainWindow::go_current(bool clicked)
        }
 
     }
+
        cue_item();
 }
 
@@ -1753,12 +1752,14 @@ void MainWindow::go_to_current_hour()
 
 }
 
-
 void MainWindow::keep_current(bool checked)
 {
-    qDebug() << "Keep current... " <<checked;
-    go_current(checked);
+    go_current();
+
     m_keep_current = checked;
+
+    QString msg =  QString("Keep current... %1").arg( checked ? "ON" : "OFF" );
+    log_info(msg);
 
 }
 
@@ -1853,7 +1854,7 @@ void MainWindow::time_updated()
 {
    // if (m_play_mode_panel->keep_current_checked())
     if (m_keep_current) {
-       go_current(true);
+       go_current();
     }
 
 }
@@ -2506,7 +2507,7 @@ void MainWindow::status_timer()
     if (m_keep_current) {
 
        //qDebug() << "Keep current is TRUE.";
-       go_current(true);
+        go_current();
     }
 
 }
@@ -3081,9 +3082,6 @@ void MainWindow::fade_audio(OATS::OutputPanel* op)
             return;
         }
 
-
-        // m_play_mode_panel->update_ouput_status_label(OATS::PlayMode::Fade, op->panel_name());
-        //m_now_play_widget->setTitle(op->panel_name());
         m_audio_player->fade_audio();
     }
 }
@@ -3242,7 +3240,9 @@ void MainWindow::create_schedule_item(const std::unique_ptr<OATS::ScheduleItem>&
 
     auto schedule = std::make_unique<Schedule>();
 
-    schedule->set_audio(si->audio()->id());
+    int audio_id = si->audio()->id();
+
+    schedule->set_audio(audio_id);
     schedule->set_schedule_hour(si->hour());
     schedule->set_schedule_date(si->schedule_date());
     schedule->set_schedule_time(si->schedule_time());
@@ -3258,14 +3258,17 @@ void MainWindow::create_schedule_item(const std::unique_ptr<OATS::ScheduleItem>&
         );
     sched_model->createEntity(std::move(schedule));
 
+    update_audio_play_count(audio_id);
 }
 
 void MainWindow::update_item(const std::unique_ptr<OATS::ScheduleItem>& si)
 {
     Schedule schedule;
 
+    int audio_id = si->audio()->id();
+
     schedule.setId(si->id());
-    schedule.set_audio(si->audio()->id());
+    schedule.set_audio(audio_id);
     schedule.set_schedule_date(si->schedule_date());
     schedule.set_schedule_hour(si->hour());
     schedule.set_schedule_time(si->schedule_time());
@@ -3280,7 +3283,26 @@ void MainWindow::update_item(const std::unique_ptr<OATS::ScheduleItem>& si)
         std::make_shared<Schedule>()
         );
 
+    log_info("Udating schedule...");
+
     sched_model->updateEntity(schedule);
+
+    bool results = update_audio_play_count(audio_id);
+
+}
+
+bool MainWindow::update_audio_play_count(int audio_id)
+{
+    // Update Audio: increment field play_count
+    std::ostringstream sql;
+    sql << " Update rave_audio set play_count = COALESCE(play_count, 0) + 1"
+        << " Where id = "+std::to_string(audio_id);
+
+    log_info(QString("Updating audio ID: %1").arg(QString::number(audio_id)));
+    EntityDataModel edm;
+    edm.executeRawSQL(sql.str());
+
+    return true;
 }
 
 
@@ -3308,6 +3330,7 @@ void MainWindow::db_update_comm_break_play_status()
                 std::string played_audio = std::format(" played_audio = {} ",
                                        std::to_string(comm.played_audio_id));
                 std::string where_filter = std::format(" Where id = {}", comm.booking_id);
+
                 std::ostringstream sql;
 
                 sql << " Update rave_orderbooking set "
@@ -3560,12 +3583,12 @@ void MainWindow::make_item_current(int schedule_ref, int grid_pos)
 
     m_scrollbar_current_value = grid_pos;
 
-    qDebug() << "GRID POSITION: " << grid_pos << "SROLL POS: " << ui->gridScroll->value() << "M_SCROLL_POSITION: "<< m_scrollbar_current_value;
-
     recompute_time(grid_pos);
-    //scroll_changed(grid_pos+1);
     ui->gridScroll->setValue(grid_pos+1);
     display_schedule(grid_pos, i);
+
+    "Make Current- Title: Dear Malika Time: 17:04  Duration: ";
+    QString msg = QString("Make current: %1 ");
 
 }
 
@@ -3871,6 +3894,12 @@ void MainWindow::cue_item()
         return;
     }
 
+    if (next_schedule_item->schedule_date() < QDate::currentDate() )
+        return;
+
+    if (next_schedule_item->schedule_time() < QTime::currentTime() )
+        return;
+
     if (m_current_playing_item.item != next_schedule_item) {
         int next_index = index_of(next_schedule_item->schedule_ref());
 
@@ -3970,7 +3999,9 @@ void MainWindow::show_commercial(int schedule_ref)
             m_comm_viewer->clear();
             m_comm_viewer->create_view_headers();
             fetch_commercial_from_db(schedule->id());
+
             m_comm_viewer->set_title("Commercial Break: "+schedule->schedule_time().toString("HH:mm"));
+
             break;
         }
     }

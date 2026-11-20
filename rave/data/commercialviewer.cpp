@@ -46,7 +46,7 @@ namespace DATA
                                     "QHeaderView::section{background-color:#708090; color:#FFFFFF; "
                                    "  font-weight: bold;}");
 
-        m_title->setStyleSheet("QLabel{color: #0479B0; font-weight: bold;}");
+        m_title->setStyleSheet("QLabel{color: #FFFFFF; font-weight: bold;}");
     }
     void CommercialViewer::create_view_headers()
     {

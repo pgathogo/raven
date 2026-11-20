@@ -319,7 +319,7 @@ private slots:
     void pause_c_button();
 
 
-    void go_current(bool);
+    void on_go_current(bool);
     void keep_current(bool);
     void go_to_current_hour();
     void play_jingle(OATS::Jingle*);
@@ -370,6 +370,9 @@ private:
 
     void cue_item();
     void highlight_current_hour_header();
+
+    void go_current();
+    bool update_audio_play_count(int);
 
 
     Ui::MainWindow *ui;

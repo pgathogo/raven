@@ -63,6 +63,8 @@ else()
     sedric.qrc
     bookedcommercialdlg.h
     bookedcommercialdlg.cpp
+    schedule.h
+    schedule.cpp
 
     ../data/commercialviewer.h
     ../data/commercialviewer.cpp
@@ -86,7 +88,6 @@ else()
     ../framework/treeviewmodel.h
     ../framework/treeviewmodel.cpp
 
-    ../framework/schedule.cpp
     ../framework/relationmapper.h
     ../framework/relationmapper.cpp
     ../framework/datetimeselector.h

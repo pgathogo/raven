@@ -39,7 +39,8 @@ NowPlayingPanel::NowPlayingPanel(QWidget *parent)
     m_titleLabel->setStyleSheet(
         "background:transparent; color:#f4f8ff; font-size:26px; font-weight:bold;");
 
-    auto *goBtn   = new QPushButton(tr("Go Current"));
+    auto *goBtn   = new QPushButton(tr("Go Current \n Playing"));
+    goBtn->setMinimumHeight(70);
 
     // auto *keepBtn = new QPushButton(tr("Keep Current"));
 

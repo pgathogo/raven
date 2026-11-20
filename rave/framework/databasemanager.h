@@ -54,6 +54,7 @@ protected:
 
     std::string columnsForSelection(const BaseEntity& entity);
     std::string columnsForInsert(const BaseEntity& entity);
+
     std::string commaSepColumns(const BaseEntity& entity);
     std::string commaSepValues(const BaseEntity& entity);
 
@@ -72,6 +73,7 @@ public:
     virtual void populateObject(const BaseEntity& /*entity*/){}
 
     void updateEntity(const BaseEntity& entity) override;
+
     int createEntity(const BaseEntity& entity) override;
     int deleteEntity(const BaseEntity& entity)override;
     int deleteEntityByValue(

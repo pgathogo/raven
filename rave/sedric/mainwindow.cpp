@@ -1052,7 +1052,9 @@ void MainWindow::show_audio_history()
         ui->vlHistory->removeWidget(m_audio_history.get());
         m_audio_history->hide();
     } else {
+
         m_audio_history->show_history(&history);
+
         ui->vlHistory->addWidget(m_audio_history.get());
         m_audio_history->show();
     }
