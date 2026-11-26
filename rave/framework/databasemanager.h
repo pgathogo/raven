@@ -47,6 +47,7 @@ public:
     virtual std::string make_insert_stmt(const BaseEntity& entity) =0;
 
     virtual std::string manager_type() = 0;
+    virtual std::string get_conn_info() = 0;
 protected:
     virtual void loadEntity(BaseEntity& entity) = 0;
 
@@ -101,6 +102,8 @@ public:
 
    std::string manager_type() override;
 
+    std::string get_conn_info() override {return mConninfo; }
+
 protected:
     void loadEntity(BaseEntity& entity)override;
 private:
@@ -142,6 +145,7 @@ public:
     std::string db_name();
 
    std::string manager_type() override;
+    std::string get_conn_info() override { return mConninfo; }
 
 protected:
     void loadEntity(BaseEntity& entity)override;

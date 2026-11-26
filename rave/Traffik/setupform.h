@@ -44,8 +44,10 @@ private slots:
       std::shared_ptr<BaseEntity> findSelectedEntity();
       QString selectedRowName();
       int selectedRowId() const;
-      void set_audio_path();
-      void set_comm_audio_path();
+
+      // void set_audio_path();
+      // void set_comm_audio_path();
+
       void on_select_logo();
 
 private:

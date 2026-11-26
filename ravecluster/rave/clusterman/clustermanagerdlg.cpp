@@ -671,7 +671,9 @@ void ClusterManagerDlg::edit_station(StationNode* station_node)
            std::make_unique<StationForm>(station);
 
     if (sform->exec()){
-        EntityDataModel edm;
+
+        Authentication cauth;
+        EntityDataModel edm(std::make_shared<ClusterManager::Station>(), cauth);
         edm.updateEntity(*station);
 
         station_node->setText(0, stoq(station->station_name()->value()));

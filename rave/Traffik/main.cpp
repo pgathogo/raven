@@ -61,7 +61,7 @@ int main(int argc, char *argv[])
     if (lf.exec() > 0)
     {
         Credentials cred = lf.credentials();
-        QString msg = QString("Cluster server authentication for user %1... Successfule.").arg(cred.username);
+        QString msg = QString("Cluster server authentication for user %1... Successfull.").arg(cred.username);
         Logger::info(module, msg);
 
         auto ssform = std::make_unique<SelectStationForm>(cred.username);

@@ -8,9 +8,9 @@
 
 #include "../framework/choicefield.h"
 #include "../framework/ravenexception.h"
+#include "../framework/ravensetup.h"
 
 #include "../security/authentication.h"
-#include "../security/structs.h"
 #include "../security/user.h"
 
 #include "../../rave/utils/tools.h"
@@ -230,6 +230,110 @@ namespace ClusterManager
             std::cout << de.errorMessage() << '\n';
         }
 
+    }
+
+    std::shared_ptr<ClusterManager::Server> ClusterController::get_server_from_station(ClusterManager::Station* station)
+    {
+        // Get connection info for station_id
+        Authentication cluster_auth;
+        EntityDataModel edm(std::make_shared<ClusterManager::Server>(), cluster_auth);
+
+        auto cluster_filter = std::make_tuple("cluster_id", "=", station->cluster()->value());
+        auto svrtype_filter = std::make_tuple("server_type", "=", "'DBS'");
+        std::string filter = edm.prepareFilter(cluster_filter, svrtype_filter);
+
+        edm.search(filter);
+        if (edm.modelEntities().size() == 0)
+            return nullptr;
+
+        auto const& [name, entity] =  edm.modelEntities()[0];
+        auto server = dynamic_pointer_cast<ClusterManager::Server>(entity);
+
+        return server;
+
+    }
+
+    std::shared_ptr<RavenSetup> ClusterController::fetch_setup_for_station(ClusterManager::Station* station)
+    {
+        auto server = get_server_from_station(station);
+
+        ConnInfo ci = get_server_conn_info(server);
+        ci.db_name = station->db_name()->value(); // TODO:: How to include this when making conninfo
+
+        std::shared_ptr<RavenSetup> setup = std::make_shared<RavenSetup>();
+
+        try {
+            Authentication auth(ci);
+            EntityDataModel setup_edm(std::make_shared<RavenSetup>(), auth);
+            setup_edm.all();
+
+             if (setup_edm.modelEntities().size() == 0)
+                return nullptr;
+
+            auto const& [setup_name, setup_entity] = setup_edm.modelEntities()[0];
+
+            auto client_setup = dynamic_pointer_cast<RavenSetup>(setup_entity);
+
+            setup->set_audio_folder(client_setup->audio_folder()->value());
+            setup->set_comm_audio_folder(client_setup->comm_audio_folder()->value());
+        } catch (DatabaseException& de) {
+            std::cout << de.errorMessage() << '\n';
+        }
+
+        return setup;
+
+    }
+
+    bool ClusterController::cluster_server_authentication()
+    {
+
+    auto app_auth = std::make_unique<Authentication>();
+
+     ConnInfo ci = app_auth->cluster_server_conninfo();
+
+    try{
+
+        app_auth->connect_to_cluster_server(ci.username, ci.password);
+
+        return true;
+        }catch(DatabaseException& de){
+        std::cout << de.errorMessage();
+        return false;
+       }
+    }
+
+    ConnInfo ClusterController::get_server_conn_info(std::shared_ptr<ClusterManager::Server> server)
+    {
+        ConnInfo ci;
+        ci.username = server->db_admin()->value();
+        ci.password = decrypt_str(server->db_admin_password()->value());
+        ci.host = server->server_ip()->value();
+        ci.port = server->port_no()->value();
+
+        return ci;
+    }
+
+    bool ClusterController::save_station_setup(ClusterManager::Station* station)
+    {
+        auto server = get_server_from_station(station);
+        ConnInfo ci = get_server_conn_info(server);
+        ci.db_name = station->db_name()->value();
+
+        Authentication auth(ci);
+
+        std::string sql = std::format("UPDATE rave_setup set audio_path = '{}', comm_audio_path = '{}'",
+                                      station->audio_folder()->value(),
+                                      station->comm_audio_folder()->value());
+        EntityDataModel setup_edm(std::make_shared<RavenSetup>(), auth);
+
+        try {
+            setup_edm.executeRawSQL(sql);
+        }catch(DatabaseException& de){
+            std::cout << de.errorMessage() << '\n';
+            return false;
+        }
+
+        return true;
 
     }
 

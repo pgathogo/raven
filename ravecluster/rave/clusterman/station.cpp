@@ -15,6 +15,11 @@ namespace ClusterManager
 
         m_station_code = createField<StringField>("station_code", "Station Code");
 
+        m_audio_folder = createField<StringField>("audio_folder", "Audio Folder");
+        m_audio_folder->setFormOnly(true);
+
+        m_comm_audio_folder = createField<StringField>("comm_audio_folder", "Comm Audio Folder");
+        m_comm_audio_folder->setFormOnly(true);
 
         m_header << QString::fromStdString(station_name()->fieldName())
                  << QString::fromStdString(cluster()->fieldName());
@@ -127,6 +132,26 @@ namespace ClusterManager
     void Station::setTableName(const std::string table)
     {
         m_table_name = table;
+    }
+
+    StringField* Station::audio_folder() const
+    {
+        return m_audio_folder;
+
+    }
+    StringField* Station::comm_audio_folder() const
+    {
+        return m_comm_audio_folder;
+
+    }
+    void Station::set_audio_folder(const std::string af)
+    {
+        m_audio_folder->setValue(af);
+
+    }
+    void Station::set_comm_audio_folder(const std::string af)
+    {
+        m_comm_audio_folder->setValue(af);
     }
 
 }

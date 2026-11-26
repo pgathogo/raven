@@ -21,6 +21,7 @@ namespace AUDIOEXP
         setTitle(windowTitle());
         populateFormWidgets();
 
+
         connect(ui->btnEditor, &QToolButton::clicked, this, &SetupForm::find_editor);
     }
 
@@ -54,6 +55,7 @@ namespace AUDIOEXP
     {
         m_setup->set_convert_to_ogg(ui->cbConvertOgg->isChecked());
         m_setup->set_editor_filepath(ui->edtEditor->text().toStdString());
+
     }
 
     void SetupForm::populateFormWidgets()
@@ -62,5 +64,11 @@ namespace AUDIOEXP
         ui->cbConvertOgg->setCheckState(check_state(m_setup->convert_to_ogg()->value()));
 
         ui->edtEditor->setText(m_setup->editor_filepath()->to_qstring());
+
+        ui->edtAudioFolder->setText(m_setup->audio_folder()->to_qstring());
+        ui->edtCommAudioFolder->setText(m_setup->comm_audio_folder()->to_qstring());
+
+        ui->edtAudioFolder->setReadOnly(true);
+        ui->edtCommAudioFolder->setReadOnly(true);
     }
 }

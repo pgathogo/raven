@@ -108,7 +108,8 @@ bool SelectStationForm::fetch_user_stations(const QString username)
     std::string user_filter = std::format(" and ua.username = '{}'", username.toStdString());
 
     sql << " select svr.id AS server_id, svr.server_name, svr.server_ip, svr.port_no, "
-        << " st.id AS station_id, st.station_name, st.db_name, st.cluster_id, cl.cluster_name "
+        << " st.id AS station_id, st.station_name, st.db_name, st.cluster_id, "
+        << " cl.cluster_name "
         << " from rave_server svr, rave_station st, rave_useraccess ua, rave_cluster cl"
         << " Where svr.cluster_id = st.cluster_id "
         << " and st.id = ua.station_id "

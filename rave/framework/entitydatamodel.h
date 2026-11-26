@@ -106,6 +106,7 @@ public:
     EntityDataModel();
     EntityDataModel(Authentication&);
     EntityDataModel(std::shared_ptr<BaseEntity> baseEntity);
+    EntityDataModel(std::shared_ptr<BaseEntity> be, Authentication& auth);
     ~EntityDataModel();
 
     int createEntity(std::shared_ptr<BaseEntity> entity);

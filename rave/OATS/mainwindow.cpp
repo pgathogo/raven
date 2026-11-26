@@ -3283,7 +3283,11 @@ void MainWindow::update_item(const std::unique_ptr<OATS::ScheduleItem>& si)
         std::make_shared<Schedule>()
         );
 
-    log_info("Udating schedule...");
+    QString msg = QString("Updating schedule record for schedule ID: %1 Time: %2 ")
+                      .arg(QString::number(si->id()))
+                      .arg(si->play_time().toString("hh:mm:ss"));
+
+    log_info(msg);
 
     sched_model->updateEntity(schedule);
 
@@ -3298,7 +3302,7 @@ bool MainWindow::update_audio_play_count(int audio_id)
     sql << " Update rave_audio set play_count = COALESCE(play_count, 0) + 1"
         << " Where id = "+std::to_string(audio_id);
 
-    log_info(QString("Updating audio ID: %1").arg(QString::number(audio_id)));
+    log_info(QString("Updating audio record - audio ID: %1").arg(QString::number(audio_id)));
     EntityDataModel edm;
     edm.executeRawSQL(sql.str());
 

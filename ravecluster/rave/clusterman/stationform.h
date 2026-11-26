@@ -28,6 +28,8 @@ public:
     void populateFormWidgets() override;
 
 private:
+    void save_station_setup();
+
     Ui::StationForm *ui;
     ClusterManager::Station* m_station;
 };

@@ -159,6 +159,9 @@ set(PROJECT_SOURCES
         ${rave_framework_INCLUDE_DIRS}/relationmapper.cpp
         ${rave_framework_INCLUDE_DIRS}/logger.h
         ${rave_framework_INCLUDE_DIRS}/logger.cpp
+        ${rave_framework_INCLUDE_DIRS}/ravensetup.h
+        ${rave_framework_INCLUDE_DIRS}/ravensetup.cpp
+
 
         ${UTILS_DIR}/notificationbar.h
         ${UTILS_DIR}/notificationbar.cpp

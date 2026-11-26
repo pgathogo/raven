@@ -1,3 +1,5 @@
+#include <QDebug>
+
 #include "serverform.h"
 #include "ui_serverform.h"
 

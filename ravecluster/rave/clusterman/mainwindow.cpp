@@ -51,13 +51,13 @@ MainWindow::~MainWindow()
 void MainWindow::connect_rave_db()
 {
     auto auth =  std::make_unique<Authentication>();
-    auth->connect("postgres", "abc123");
+    auth->connect("postgres", "abc123");  // TODO: Get user name and password
 }
 
 void MainWindow::connect_cluster_db()
 {
     auto auth = std::make_unique<Authentication>();
-    auth->connect_to_cluster_server("postgres", "abc123");
+    auth->connect_to_cluster_server("postgres", "abc123");  // TODO: Get user name and password
 }
 
 void MainWindow::setup_menu()

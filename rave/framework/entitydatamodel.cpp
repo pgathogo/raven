@@ -316,6 +316,14 @@ EntityDataModel::EntityDataModel(Authentication& auth)
     m_relation_mapper = std::make_unique<FRAMEWORK::RelationMapper>(this);
 }
 
+EntityDataModel::EntityDataModel(std::shared_ptr<BaseEntity> be, Authentication& auth)
+    :EntityModel(std::move(be))
+    ,m_relation_mapper{nullptr}
+{
+    dbManager = auth.connect_to_server();
+    m_relation_mapper = std::make_unique<FRAMEWORK::RelationMapper>(this);
+}
+
 EntityDataModel::EntityDataModel(std::shared_ptr<BaseEntity> baseEntity)
     :EntityModel(std::move(baseEntity))
     ,dbManager{}
@@ -506,12 +514,15 @@ void EntityDataModel::executeRawSQL(const std::string sql)
 
 void EntityDataModel::execute_raw_sql_mapped(const std::string sql)
 {
+    int size=0;
+
     try {
-        dbManager->readRaw( sql );
+        size = dbManager->readRaw( sql );
 
     } catch (PostgresException& pe) {
         throw;
     }
+
     populateEntities();
 }
 

@@ -5,13 +5,21 @@
 #include <memory>
 #include <string>
 
+#include "../security/structs.h"
 #include "../framework/entitydatamodel.h"
 
 namespace SECURITY{
 class User;
 }
 
+class RavenSetup;
+
 namespace ClusterManager {
+
+struct Setup {
+    QString audio_lib_path;
+    QString comm_audio_lib_path;
+};
 
 class Server;
 
@@ -50,10 +58,16 @@ class Server;
         void alter_cluster_user(std::string, std::string);
         void alter_password_cluster_server(std::string, std::string);
         std::vector<int> stations_attached_to_user(std::string);
+
+        std::shared_ptr<RavenSetup> fetch_setup_for_station(ClusterManager::Station*);
+        bool save_station_setup(ClusterManager::Station*);
+        bool cluster_server_authentication();
     private:
         void fetch_table_sequences(EntityDataModel&, std::vector<std::string>&);
         void alter_user_password(const ClusterManager::Server*, const std::string,
                                  const std::string);
+        std::shared_ptr<ClusterManager::Server> get_server_from_station(ClusterManager::Station*);
+        ConnInfo get_server_conn_info(std::shared_ptr<ClusterManager::Server>);
 
     };
 

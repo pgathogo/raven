@@ -46,8 +46,8 @@ SetupForm::SetupForm(RavenSetup* setup,
     connect(ui->btnAdd, &QPushButton::clicked, this, &SetupForm::addApprover);
     connect(ui->btnDelete, &QPushButton::clicked, this, &SetupForm::deleteApprover);
 
-    connect(ui->btnAudioPath, &QPushButton::clicked, this, &SetupForm::set_audio_path);
-    connect(ui->btnCommAudioPath, &QPushButton::clicked, this, &SetupForm::set_comm_audio_path);
+    // connect(ui->btnAudioPath, &QPushButton::clicked, this, &SetupForm::set_audio_path);
+    // connect(ui->btnCommAudioPath, &QPushButton::clicked, this, &SetupForm::set_comm_audio_path);
 
     connect(ui->btnLogo, &QPushButton::clicked, this, &SetupForm::on_select_logo);
 
@@ -96,8 +96,8 @@ void SetupForm::populateEntityFields()
 
     m_setup->setOrderAprvdBB(ui->cbAprvdBB->isChecked());
 
-    m_setup->set_audio_folder(ui->edtAudioPath->text().toStdString());
-    m_setup->set_comm_audio_folder(ui->edtCommAudioPath->text().toStdString());
+    // m_setup->set_audio_folder(ui->edtAudioPath->text().toStdString());
+    // m_setup->set_comm_audio_folder(ui->edtCommAudioPath->text().toStdString());
 
     m_setup->setStationLogo(ui->edtLogo->text().toStdString());
 
@@ -133,8 +133,8 @@ void SetupForm::populateFormWidgets()
     auto check_state = [](bool state){ return (state) ? Qt::Checked : Qt::Unchecked; };
     ui->cbAprvdBB->setCheckState(check_state(m_setup->orderAprvdBB()->value()));
 
-    ui->edtAudioPath->setText(stoq(m_setup->audio_folder()->value()));
-    ui->edtCommAudioPath->setText(stoq(m_setup->comm_audio_folder()->value()));
+    // ui->edtAudioPath->setText(stoq(m_setup->audio_folder()->value()));
+    // ui->edtCommAudioPath->setText(stoq(m_setup->comm_audio_folder()->value()));
 
     ui->edtLogo->setText(stoq(m_setup->stationLogo()->value()));
     if (!ui->edtLogo->text().isEmpty())
@@ -286,6 +286,7 @@ int SetupForm::selectedRowId() const
     return ui->tvApprovers->currentIndex().row();
 }
 
+/*
 void SetupForm::set_audio_path()
 {
     auto audio_folder = get_audio_folder(ui->edtAudioPath->text());
@@ -299,6 +300,7 @@ void SetupForm::set_comm_audio_path()
     if (!comm_audio_folder.isEmpty())
          ui->edtCommAudioPath->setText(comm_audio_folder+"/");
 }
+*/
 
 void SetupForm::on_select_logo()
 {

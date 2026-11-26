@@ -12,22 +12,30 @@
 
 AccessMap Authentication::mAccessMap;
 
+ConnInfo Authentication::m_cluster_conn_info;
+
 Authentication::Authentication()
     :mUser{}
     ,mDBManager{nullptr}
 {
+    Authentication::m_cluster_conn_info = cluster_server_conninfo();
+    m_conn_info = Authentication::m_cluster_conn_info;
+
 }
 
 Authentication::Authentication(ConnInfo ci)
     :m_conn_info{ci}
     ,mDBManager{nullptr}
 {
+    Authentication::m_cluster_conn_info = cluster_server_conninfo();
 }
 
 Authentication::~Authentication()
 {
     if (mDBManager != nullptr)
        delete mDBManager;
+
+    //Authentication::reset();
 }
 
 void Authentication::connect(const std::string uname, const std::string pword)
@@ -96,6 +104,13 @@ void Authentication::test_connection(ConnInfo& ci)
     }
 }
 
+void Authentication::reset()
+{
+    std::cout << "DB Name: " <<  Authentication::m_cluster_conn_info.db_name << '\n';
+    std::cout << "UserName: " <<  Authentication::m_cluster_conn_info.username << '\n';
+    Authentication::test_connection(m_cluster_conn_info);
+}
+
 ConnInfo Authentication::cluster_server_conninfo()
 {
     QString dbname{};
@@ -121,8 +136,30 @@ ConnInfo Authentication::cluster_server_conninfo()
     ci.host = server.toStdString();
     ci.port = port;
     ci.password = decrypt_str(password.toStdString());
+    ci.username = "postgres"; // TODO: Get the username via a parameter
 
     return ci;
+}
+
+void Authentication::connect_to_cluster_server()
+{
+    ConnInfo ci = cluster_server_conninfo();
+    ci.username = "postgres"; // TODO: Get the user name as a parameter
+
+    Logger::info("Authentication", "Testing connection");
+
+    try{
+        Authentication::test_connection(ci);
+    }catch (DatabaseException& de){
+        Logger::error("Authentication", "Test connection... Failed.");
+        throw;
+    }
+
+    Logger::info("Authenication", "Test connection... Pass.");
+
+    std::string conninfo = std::format("user={} password={} dbname={} host={} port={}",ci.username, ci.password, ci.db_name, ci.host, std::to_string(ci.port));
+
+    mDBManager = new PostgresDatabaseManager(conninfo);
 }
 
 void Authentication::connect_to_cluster_server(const std::string uname, const std::string pword)
