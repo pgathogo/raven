@@ -15,6 +15,7 @@
 #include <QPushButton>
 #include <QTime>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QDebug>
 #include <QStandardItemModel>
 #include <QSplitter>
@@ -146,9 +147,10 @@ MainWindow::MainWindow(QWidget *parent)
 
     log_info("Loading schedule...");
 
-    QDateTime prev_dtime = QDateTime::currentDateTime().addSecs(-3600);
+    // Load the last HISTORY_HOURS too, so played items can be scrolled back to.
+    // Uses that hour's own date: started at 00:30 this begins yesterday.
+    QDateTime prev_dtime = QDateTime::currentDateTime().addSecs(-HISTORY_HOURS * 3600);
 
-    // Use the date of the previous hour too: started at 00:30 this is yesterday 23:00
     load_schedule(prev_dtime.date(), prev_dtime.time().hour());
 
     log_info("Set up playout widgets...");
@@ -1243,7 +1245,7 @@ void MainWindow::refresh_indices()
         cpi->item->set_index(idx);
     }
 
-    ui->gridScroll->setMaximum(std::max(0, static_cast<int>(m_schedule_items.size()) - MAX_GRID_ITEMS));
+    sync_scrollbar();
 }
 
 void MainWindow::unbind_from_grid(const OATS::ScheduleItem* si)
@@ -1551,15 +1553,7 @@ void MainWindow::make_playlist_grid()
 
     //ui->vlPlaylist->insertStretch(-1,1);
 
-    if (m_schedule_items.size() > 0){
-        ui->gridScroll->setMaximum(std::max(0, static_cast<int>(m_schedule_items.size()) - MAX_GRID_ITEMS));
-    } else {
-        ui->gridScroll->setMaximum(MAX_GRID_ITEMS);
-    }
-
-    ui->gridScroll->setPageStep(1);
-
-    m_scrollbar_current_value = ui->gridScroll->value();
+    sync_scrollbar();
 
 }
 
@@ -1894,6 +1888,8 @@ void MainWindow::display_schedule(int grid_pos, int from_item_index)
     std::string ch{""};
     std::string prev_ch{""};
 
+    sync_scrollbar();
+
     int index = std::max(0, grid_pos);
     const int grid_rows = std::min(static_cast<int>(m_schedule_grid.size()), static_cast<int>(MAX_GRID_ITEMS));
 
@@ -2008,13 +2004,18 @@ QTime MainWindow::schedule_time_at(int index)
 }
 
 
+// The scrollbar value is the broadcast position of the top row (0 = first loaded item),
+// so scrolling back reaches the played items and the bar matches the list.
 void MainWindow::scroll_changed(int new_pos)
 {
-    if (new_pos > m_scrollbar_current_value){
-        scroll_down();
-    }else{
-        scroll_up();
-    }
+    const int n = static_cast<int>(m_schedule_items.size());
+    const int h = head_index();
+    if (n == 0 || h < 0)
+        return;
+
+    const int target = (h + std::clamp(new_pos, 0, n - 1)) % n;
+    if (target > 0)
+        std::rotate(m_schedule_items.begin(), m_schedule_items.begin() + target, m_schedule_items.end());
 
     m_scrollbar_current_value = new_pos;
 
@@ -2075,14 +2076,12 @@ void MainWindow::go_to_current_hour()
         }
     }
 
-    //header_index = header_index - 1;
-
-    ui->gridScroll->setValue(0);
-
     if (header_index > 0 && header_index < static_cast<int>(m_schedule_items.size()))
         std::rotate(m_schedule_items.begin(), m_schedule_items.begin() + header_index, m_schedule_items.end());
 
-    scroll_changed(0);
+    // Was scroll_changed(0), which rotated one row back up and pushed the header off the top
+    display_schedule();
+    highlight_current_hour_header();
 
 }
 
@@ -2689,6 +2688,7 @@ void MainWindow::status_timer()
                      .arg(m_loaded_until.toString("yyyy-MM-dd HH:mm"))
                      .arg(m_schedule_items.size()));
         ensure_horizon(true);
+        jump_to_new_hour();
     }
 
     // Keep enough schedule loaded ahead (rate limited inside; cheap when nothing to do)
@@ -2988,6 +2988,9 @@ void MainWindow::cue_commercial_item(OATS::ScheduleItem* next_schedule_item,
 
     //set_commercial_items_filepath(next_schedule_item->id());
 
+    if (!can_cue_on(next_schedule_item, next_output_panel))
+        return;
+
     next_schedule_item->set_item_status(OATS::ItemStatus::CUED);
     next_output_panel->cue_item(next_schedule_item);
     next_output_panel->set_panel_status(OATS::PanelStatus::CUED);
@@ -3035,6 +3038,9 @@ void MainWindow::cue_commercial_item(OATS::ScheduleItem* next_schedule_item,
 void MainWindow::cue_schedule_item(OATS::ScheduleItem* next_schedule_item, OATS::OutputPanel* next_output_panel)
 {
     //set_scheduled_item_filepath(next_schedule_item);  // TODO: Future enhancement - cache audio
+
+    if (!can_cue_on(next_schedule_item, next_output_panel))
+        return;
 
     next_schedule_item->set_item_status(OATS::ItemStatus::CUED);
     next_output_panel->cue_item(next_schedule_item);
@@ -3524,6 +3530,15 @@ void MainWindow::stop_audio(OATS::OutputPanel* op)
 
     op->update_progress_bar(0);
     op->clear_panel();
+
+    // A cue onto this output is deferred while it is still on air (fading out after a
+    // MIX): now that it has stopped, cue the next item on it.
+    if (op == m_outputA || op == m_outputB) {
+        OATS::OutputPanel* other = (op == m_outputA) ? m_outputB : m_outputA;
+        if (other != nullptr && other->panel_status() == OATS::PanelStatus::PLAYING &&
+            op->panel_status() != OATS::PanelStatus::CUED)
+            cue_item();
+    }
 
     // With overlapping outputs the other one may already be on air: leave it alone
     const bool other_playing =
@@ -4096,7 +4111,6 @@ void MainWindow::make_item_current(int schedule_ref, int grid_pos)
     m_scrollbar_current_value = grid_pos;
 
     recompute_time(grid_pos);
-    ui->gridScroll->setValue(grid_pos+1);
     display_schedule(grid_pos, i);
 
     "Make Current- Title: Dear Malika Time: 17:04  Duration: ";
@@ -4188,8 +4202,7 @@ void MainWindow::delete_schedule_item(int schedule_ref, int grid_pos)
         relink_item(index-1);
         refresh_indices();
 
-        ui->gridScroll->setSliderPosition(m_scrollbar_current_value);
-        ui->gridScroll->setMaximum(std::max(0, static_cast<int>(m_schedule_items.size()) - MAX_GRID_ITEMS));
+        sync_scrollbar();
 
         display_schedule(grid_pos, index);
 
@@ -4463,8 +4476,7 @@ void MainWindow::load_item(int schedule_ref, int grid_pos)
        display_schedule();
     }
 
-    ui->gridScroll->setMinimum(0);
-    ui->gridScroll->setMaximum(std::max(0, static_cast<int>(m_schedule_items.size()) - MAX_GRID_ITEMS));
+    sync_scrollbar();
 
     cue_item();
 
@@ -5297,6 +5309,153 @@ void MainWindow::check_silence()
             m_dead_air_since = now + (DEAD_AIR_RETRY_SECS - DEAD_AIR_SECS) * 1000LL;
         }
     }
+}
+
+// Keeps the scrollbar in step with the (rotated) playlist: its value is the broadcast
+// position of the top grid row, counted from the head. Signals are blocked, so this never
+// triggers scroll_changed().
+void MainWindow::sync_scrollbar()
+{
+    const int n = static_cast<int>(m_schedule_items.size());
+    const int h = head_index();
+    const int pos = (n == 0 || h < 0) ? 0 : (n - h) % n;
+
+    QSignalBlocker block(ui->gridScroll);
+    ui->gridScroll->setMinimum(0);
+    ui->gridScroll->setMaximum(std::max(0, n - 1));
+    ui->gridScroll->setPageStep(1);
+    ui->gridScroll->setValue(pos);
+    m_scrollbar_current_value = pos;
+}
+
+// Top of a new hour: if the item on air belongs to an earlier hour, fade it and start the
+// first item of the new hour. A commercial break is never cut: it finishes, and the top of
+// the hour is what is cued after it.
+void MainWindow::jump_to_new_hour()
+{
+    if (m_operator_stopped)
+        return;
+
+    const QDateTime now = QDateTime::currentDateTime();
+    const QDateTime hour_start(now.date(), QTime(now.time().hour(), 0, 0));
+
+    // The output on air (not the one fading out)
+    OATS::OutputPanel* on_air = nullptr;
+    for (OATS::OutputPanel* op : {m_outputA, m_outputB}) {
+        if (op != nullptr && op->panel_status() == OATS::PanelStatus::PLAYING &&
+            op->schedule_item() != nullptr && !op->forced_fade_out())
+            on_air = op;
+    }
+    if (on_air == nullptr)
+        return;
+
+    auto current = on_air->schedule_item();
+    if (!current->planned_start().isValid() || current->planned_start() >= hour_start)
+        return;   // already playing the new hour (or an operator-loaded item without a plan)
+
+    // Header of the new hour
+    const int n = static_cast<int>(m_schedule_items.size());
+    const int head = head_index();
+    int header = -1;
+    for (int i = 0; i < n; ++i) {
+        auto si = m_schedule_items[i].get();
+        if (si->schedule_type() == OATS::ScheduleType::HOUR_HEADER && si->planned_start() == hour_start) {
+            header = i;
+            break;
+        }
+    }
+    if (header < 0 || head < 0) {
+        log_warn(QString("HOUR_JUMP_NO_HEADER hour=%1").arg(hour_start.toString("yyyy-MM-dd HH:mm")));
+        return;
+    }
+
+    // First playable item after the header, in broadcast order
+    OATS::ScheduleItem* top = nullptr;
+    for (int k = 1; k < n; ++k) {
+        const int idx = (header + k) % n;
+        if (idx == head)
+            break;
+        auto si = m_schedule_items[idx].get();
+        if (si->audio() == nullptr || si->schedule_type() == OATS::ScheduleType::HOUR_HEADER ||
+            si->item_status() == OATS::ItemStatus::PLAYED || si->item_status() == OATS::ItemStatus::PLAYING ||
+            si->item_status() == OATS::ItemStatus::ERROR_01 || si->transition_type() == OATS::TransitionType::SKIP)
+            continue;
+        if (verify_playable(si)) {
+            top = si;
+            break;
+        }
+    }
+    if (top == nullptr) {
+        log_warn(QString("HOUR_JUMP_NO_ITEM hour=%1").arg(hour_start.toString("yyyy-MM-dd HH:mm")));
+        return;
+    }
+
+    // Items of the previous hour that will not be played
+    int skipped = 0;
+    for (int k = 1, cur = index_of(current->schedule_ref()); cur >= 0 && k < n; ++k) {
+        auto si = m_schedule_items[(cur + k) % n].get();
+        if (si == top)
+            break;
+        if (si->schedule_type() != OATS::ScheduleType::HOUR_HEADER &&
+            (si->item_status() == OATS::ItemStatus::WAITING || si->item_status() == OATS::ItemStatus::CUED))
+            ++skipped;
+    }
+
+    OATS::OutputPanel* other = (on_air == m_outputA) ? m_outputB : m_outputA;
+
+    if (other->panel_status() == OATS::PanelStatus::PLAYING)
+        stop_audio(other);   // a fade-out still running
+
+    if (!(other->panel_status() == OATS::PanelStatus::CUED && other->schedule_item() == top)) {
+        top->set_play_channel(other->panel_name() == "A" ? ChannelA : ChannelB);
+        if (top->schedule_type() == OATS::ScheduleType::COMM)
+            cue_commercial_item(top, other);
+        else
+            cue_schedule_item(top, other);
+    }
+
+    log_info(QString("HOUR_JUMP hour=%1 from_sched_id=%2 from_planned=%3 to_sched_id=%4 to_planned=%5 skipped=%6%7")
+                 .arg(hour_start.toString("yyyy-MM-dd HH:mm"))
+                 .arg(current->id()).arg(current->planned_start().toString("HH:mm:ss"))
+                 .arg(top->id()).arg(top->planned_start().toString("HH:mm:ss"))
+                 .arg(skipped)
+                 .arg(current->schedule_type() == OATS::ScheduleType::COMM ? " action=AFTER_BREAK" : " action=FADE"));
+
+    if (current->schedule_type() != OATS::ScheduleType::COMM) {
+        fade_audio(on_air);
+        play_audio(other);
+    }
+
+    go_to_current_hour();
+}
+
+// Checks before cueing `si` on `op`. An output that is still on air (e.g. fading out after a
+// MIX) must not get a new item: the item playing there would never be stopped and would stay
+// green with status PLAYING. stop_audio() cues the output once it has stopped.
+// A different item already cued there goes back to WAITING instead of staying CUED.
+bool MainWindow::can_cue_on(OATS::ScheduleItem* si, OATS::OutputPanel* op)
+{
+    if (si == nullptr || op == nullptr)
+        return false;
+
+    if (op->panel_name() == "C")
+        return true;   // jingle output keeps its own behaviour
+
+    if (op->panel_status() == OATS::PanelStatus::PLAYING || op->panel_status() == OATS::PanelStatus::PAUSED) {
+        if (op->schedule_item() != si)
+            log_info(QString("CUE_DEFERRED out=%1 sched_id=%2 (output still on air)")
+                         .arg(op->panel_name()).arg(si->id()));
+        return false;
+    }
+
+    auto previous = op->schedule_item();
+    if (op->panel_status() == OATS::PanelStatus::CUED && previous != nullptr && previous != si &&
+        previous->item_status() == OATS::ItemStatus::CUED) {
+        previous->set_item_status(OATS::ItemStatus::WAITING);
+        previous->notify();
+    }
+
+    return true;
 }
 
 OATS::ScheduleItem* MainWindow::blank_item()

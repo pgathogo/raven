@@ -165,10 +165,11 @@ public:
     constexpr static int MAX_PLAYLIST_ITEMS = 10;
 
     // Schedule horizon: keep at least HORIZON_HOURS of schedule loaded ahead of now.
-    constexpr static int INITIAL_LOAD_HOURS = 12;   // loaded at start-up, from the previous hour
+    constexpr static int HISTORY_HOURS = 6;         // played hours kept visible (loaded at start-up too)
+    constexpr static int INITIAL_LOAD_HOURS = HISTORY_HOURS + 12;   // loaded at start-up
     constexpr static int HORIZON_HOURS = 6;         // refill when less than this is loaded ahead
     constexpr static int REFILL_HOURS = 6;          // hours fetched per refill
-    constexpr static int PRUNE_AFTER_HOURS = 3;     // finished items older than this are dropped
+    constexpr static int PRUNE_AFTER_HOURS = HISTORY_HOURS;  // finished items older than this are dropped
     constexpr static int HORIZON_CHECK_SECS = 60;   // how often the horizon is checked
     constexpr static int FORCED_CHECK_SECS = 5;     // min gap between forced refills (no next item)
     constexpr static int LATE_CUE_WARN_SECS = 120;  // log CUE_LATE when an item is this late
@@ -266,6 +267,9 @@ public:
     int head_index();
     void refresh_indices();
     void unbind_from_grid(const OATS::ScheduleItem*);
+    void sync_scrollbar();
+    bool can_cue_on(OATS::ScheduleItem*, OATS::OutputPanel*);
+    void jump_to_new_hour();
     void setup_output_player(std::shared_ptr<AUDIO::AudioPlayer>&, const QString& output);
     AUDIO::AudioPlayer* player_for(OATS::OutputPanel*);
     void hand_over(OATS::OutputPanel* from);
