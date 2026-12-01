@@ -153,13 +153,95 @@ Do not use a client-side cut-off or a re-sort. Build exactly one header per `(da
 - End-of-item is decided by OATS's tick countdown against the **database duration** (MW:2375, 2435). The BASS end-sync (`end_of_play`, MW:4227) only calls `stop_play()`.
   - If the file is shorter than the database says, you get silence.
   - If it is longer, the end is cut off, and with P0-4, the next track can be killed.
-- A missing or unreadable file is only checked on manual load (MW:3775-3779). A scheduled item with a missing file "plays" in silence for its whole duration. `AudioThread::start_channel` returns false, but `play()` ignores the result (audiothread.cpp:191-194), and `AudioPlayer::play_audio` emits started anyway.
+- A missing or unreadable file is only checked on manual load (MW:3775-3779). A scheduled item with a missing file "plays" in silence for its whole duration. When `AudioThread::start_channel` fails, `play()` just returns, because it is `void` (audiothread.cpp:189-196). `AudioPlayer::play_audio` still emits started. And since `start_channel` has already called `free_channel()`, **the track that was playing is stopped too**. One bad file during a MIX therefore means silence on both outputs.
 
 **Required change**
 - At **cue time**, check that the file exists and that a BASS stream opens. On failure, mark the item ERROR, log it, and cue the next one.
 - Have `play()` return success, and propagate failure to an immediate skip.
 - Use the BASS end-sync (per output) as the authoritative "finished" event. Keep the tick countdown as the display, and as a watchdog: if it reaches 0 and BASS has not signalled the end within 2 s, log a WARN and force the next item.
-- Add a **silence detector** (BASS level below threshold for more than N seconds while state is PLAYING), which raises an alarm and advances.
+- Add a **silence detector**. The full design is in P0-12.
+
+### P0-9 Schema cross-check (added after receiving `raven.sql` and `models.py`)
+
+Checked against the real column definitions and the Django choice lists.
+
+| # | Finding | Where | Effect | Required change |
+|---|---|---|---|---|
+| a | **Cancelled and voided bookings are played.** `fetch_commercials_bydate` has no filter on `booking_status` (choices READY / PLAYED / CANCELLED) or on `void_reason_id`. **Confirmed in Traffik's code:** cancelling a booking only sets `booking_status = 'CANCELLED'` (Traffik/bookingorderbrowser.cpp:540-541) and leaves the row in place, so OATS still plays it. | MW:958-978 | Cancelled spots go to air, and their length is added to the break duration. | Add `AND COALESCE(a.booking_status,'READY') <> 'CANCELLED' AND a.void_reason_id IS NULL`. |
+| b | **Already-played items are replayed after a restart.** The loader never selects `rave_schedule.play_status` (WAITING / CUED / PLAYED / CANCELLED) or `rave_orderbooking.booking_status`. A watchdog restart mid-day therefore shows played items as waiting, picks "current" by hour only, and re-airs breaks that already went out. `CANCELLED` schedule rows are played as well. | MW:802-809, 1075-1177 | Double-aired commercials (billing disputes); cancelled items go to air. | Select `play_status`, skip CANCELLED, and on start-up resume at the first non-PLAYED item at or after now. Skip bookings that are already PLAYED. |
+| c | **`schedule_item_type` round-trip corrupts data.** The reader expects `COMM-BREAK` / `COMM-AUDIO` (scheduleitem.cpp:211-223). The writer `schedule_type_to_str()` produces `COMM` / `COMM_AUDIO` (scheduleitem.cpp:233-245), and `update_item()` / `create_schedule_item()` write that back (MW:3249, 3279). | MW:3249, 3279 | After an item plays, a `COMM-AUDIO` row becomes `COMM_AUDIO`, which the loader no longer recognises. Its type is then left **uninitialised** (P1-4). | Use one mapping table in both directions that matches the Django `SCHEDULE_TYPE` values exactly. Treat an unknown type as ERROR and log it. |
+| d | **The transition codes don't match.** The DB and Django use 0 None, 1 Mix, 2 Cut, 3 Back, 4 Center, 5 Early, 6 Synchro, 7 Stop. OATS's `TransitionType` uses NONE=0, **STOP=1, MIX=2, CUT=3**, … (scheduleitem.h). `update_item` writes `static_cast<int>(transition_type())` (MW:3250, 3275), so a MIX is stored as "Cut" and a STOP as "Mix". The loader also never reads `auto_transition` (MW:1117-1118 is commented out), so the transition chosen by the scheduler is ignored and every item defaults to MIX. | MW:1117, 3250, 3275 | The scheduler's intent is lost, and stored transitions are wrong. | Add explicit conversion functions to and from the DB codes, and read `auto_transition` in the loader. |
+| e | **NULLs in numeric columns.** `schedule_hour`, `schedule_time`, `rave_audio.duration`, the markers and `rave_spot.audio_id` are all nullable. The loader calls `str_to_int` / `str_to_double` / `std::stoi` on the raw text (for example `std::stoi` on `artist_id`, MW:1164). **Checked in utils/tools.h:199-205:** `str_to_int`/`str_to_double` return 0 for an empty string, so a NULL **does not crash** the load. The value silently becomes 0 instead: hour 0, or a duration of 0 ms. Text that isn't a number would still throw from `std::stoi`/`stod`. | MW:1089-1172, 1007-1017 | Downgraded to P1. A NULL `schedule_hour` files the item under hour 0, and a NULL duration gives a 0 ms item. | Treat NULL as "missing", not 0. Log and skip the row (or mark it ERROR), and catch `std::invalid_argument`. |
+| f | **The break viewer disagrees with playout.** Paul confirmed that the audio is taken from the spot at playout time, so playout's use of `rave_spot.audio_id` (MW:962-963) is correct. The break viewer, however, joins `rave_spotaudio` (MW:4165), so it can show one row per spot audio, or a different creative from the one that will air. Spots with a NULL `audio_id` are silently dropped from the break (MW:974), and nothing logs it. | MW:4157-4166, 974 | The operator sees a different break from what airs; a booked spot with no audio disappears without trace. | Make the viewer use `rave_spot.audio_id`, the same rule as playout. Log every booking dropped for missing audio as WARN `SPOT_NO_AUDIO`, with booking_id and spot_id. |
+| g | **Schema drift.** Django declares `OrderBooking.play_time` as a `DateTimeField`, but the DB column is `time without time zone`. | models.py / raven.sql | Django and OATS can write different formats. | Align the model with the DB (a `TimeField`). |
+| h | **Missing index.** There is no index on `rave_schedule(schedule_date, schedule_hour, schedule_time)`, only on `audio_id`. The loader and the horizon refill do range scans. | raven.sql:2278-2281 | Load time grows with history, and it runs on the GUI thread. | `CREATE INDEX ON rave_schedule (schedule_date, schedule_hour, schedule_time, id);` |
+| i | **Units confirmed: milliseconds** (Paul). The code's handling of durations and markers is therefore correct. `str_to_int` dropping the decimals loses less than 1 ms, which doesn't matter. The remaining risk is a NULL `duration`, which gives a 0 ms item that ends as soon as it starts (see P0-8). | MW:1015, 1135-1145 | A NULL duration ends the item instantly. | Treat duration ≤ 0 or NULL as an error at cue time (P0-8), or read the real length from BASS. |
+
+### P0-11 Commercial breaks (spots play back to back inside a break)
+
+How it works today: `play_audio()` appends every spot of the break to the `AudioPlayer` playlist (MW:2935-2957), in `book_date, book_time, book_seq` order (MW:976). `AudioPlayer::end_of_playback()` then starts the next spot when BASS reports the end of the current one (audioplayer.cpp:180-198). OATS's own countdown for the break is the **sum of the spot durations in the database** (MW:869-878, 2375). Checked against the back-to-back behaviour Paul described, this design has these gaps:
+
+| # | Problem | Where | Effect | Required change |
+|---|---|---|---|---|
+| a | **One missing or unreadable spot file stops the whole break.** `start_channel()` frees the previous stream before it opens the new one, and returns early on failure without arming the end sync (audiothread.cpp:101-118). `play()` then returns quietly (189-196), so `end_of_playback` never fires and the remaining spots never start. | audiothread.cpp:101-118, 189-196 | Silence for the rest of the break. The countdown then ends the break as if it had played. | When a spot fails to open, log `SPOT_OPEN_FAILED` (booking_id, spot_id, file) and **advance to the next spot straight away**. Check every spot file when the break is **cued**, not when it plays. |
+| b | **The countdown and the real audio drift apart.** Each spot change costs some stream-open time (tens of ms), and the database duration can differ from the real file. The countdown stops the break when the summed DB duration runs out (MW:2383-2385 → `stop_play`), wherever the audio actually is. | MW:2375-2385 | The tail of the last spot is clipped. If the files are longer than the database says, a whole spot can be cut off. | Treat the break as finished when the **last spot's BASS end-sync** fires. Keep the countdown for display only, with a guard: if the sum is reached and BASS hasn't finished within 2 s, log a WARN. Ideally, read each spot's length from BASS when the break is cued and use that for the countdown. |
+| c | **A spot is marked PLAYED even if it was cut short or never started.** `stop_play()` always emits `audio_played(m_played_audio)` (audioplayer.cpp:130), and `end_of_playback()` emits it a second time (186). A manual stop or the countdown therefore marks the current spot PLAYED, and P0-7 can mark leftover spots against the wrong break. | audioplayer.cpp:126-138, 180-198; MW:4238-4250 | Proof-of-play records are wrong, which matters for billing. | Emit a per-spot result: `{booking_id, played_ms, expected_ms, result=COMPLETE / CUT / FAILED}`. Mark a booking PLAYED only when `played_ms >= expected_ms - tolerance` (for example 500 ms). Record cut spots separately so traffic can make them good. |
+| d | **Streams are opened with `BASS_SAMPLE_LOOP`** (audiothread.cpp:105). The only thing that ends a track is the end sync's `BASS_ChannelStop`. If that sync is ever lost, the spot (or song) **loops forever**. | audiothread.cpp:105, 123 | A stuck loop on air. | Don't use the LOOP flag for playout streams. |
+| e | **The spot shown on the grid is wrong.** `play_item_index` uses a vector index as a grid row (P0-6), and uses `.at()`, which can throw. | MW:4258-4267 | Crash, or the wrong spot title on screen. | See P0-6. |
+| f | **Spots go to air with no gap or gain control.** They play back to back exactly as stored, and `BASS_ATTRIB_VOL` is reset to `m_volume` for each one. | audiothread.cpp:122 | Loudness jumps between spots, if the station needs consistent levels. | Optional: apply per-spot ReplayGain or loudness normalisation, and a configurable inter-spot gap (default 0 ms). |
+
+Tests to add (see §3.2): **T-BRK-1**, a break with 3 spots where spot 2's file is missing (spot 3 must still play, spot 2 logged FAILED). **T-BRK-2**, spot files 2 s longer than the DB duration (nothing clipped; the next item starts after the last spot ends). **T-BRK-3**, stop the break during spot 2 (spot 2 recorded CUT, spot 3 not marked, no leftover playlist).
+
+### P0-12 Silence detection (dead-air monitor)
+
+Yes, OATS can detect silence. I recommend three layers, because each one catches failures the others miss.
+
+**Layer 1: stream level inside OATS (cheap; catches most software faults).**
+- Every 250 ms, for each output whose state is PLAYING, read the level of *that output's* stream: `BASS_ChannelGetLevelEx(ch, levels, 0.25, BASS_LEVEL_RMS | BASS_LEVEL_STEREO)`. The code already reads levels for the meter (`AudioThread::get_channel_levels`, audiothread.cpp:382-397, polled by `AudioMeter` every 50 ms), so this is a small addition.
+- Also check `BASS_ChannelIsActive(ch) == BASS_ACTIVE_PLAYING`, and that `BASS_ChannelGetPosition` is **advancing**. A position that doesn't move means a stalled device or a stuck stream.
+- **Dead air** = OATS believes something is PLAYING on A, B or a break, but the combined RMS is below a threshold (suggest −50 dBFS) for more than N seconds (suggest 8 s, configurable). Alternatively, nothing is PLAYING or CUED and the schedule horizon is empty.
+- This catches: the shared-channel bug (P0-4, B shows PLAYING but is silent), missing or corrupt files (P0-8), a stalled break (P0-11a), the midnight gap (P0-2), BASS errors, and silent or truncated audio files.
+- Avoid false alarms: ignore the first 2 s after a start (intros), ignore the fade window, and skip items flagged as intentionally quiet. Some stations add a "silence allowed" flag per audio.
+
+**Layer 2: the real output device (catches driver, device and mixer faults).**
+- Capture what the sound card is actually playing, using **WASAPI loopback** on the output device (the BASSWASAPI add-on, `BASS_WASAPI_Init` with the loopback device). Run the same RMS check on that capture.
+- This catches problems the stream level can't see: a muted or disconnected device, a default device that changed, the Windows audio service restarting, or an exclusive-mode conflict.
+
+**Layer 3: off-air or line return (independent; best for unattended sites).**
+- Feed the transmitter or processor return, or an off-air receiver, into a spare sound-card input. Monitor its level with BASS recording (`BASS_RecordInit`/`BASS_RecordStart`) in OATS, or in a small separate watchdog process, so the monitor still works if OATS freezes.
+- This is the only layer that proves audio is actually reaching air.
+
+**What to do when silence is detected** (escalating steps, each one logged):
+1. At 8 s: log `SILENCE_DETECTED` (ERROR) with output, sched_id, audio_id, file, level_db, layer. **Skip to the next item**: stop the current stream on that output and cue and play the next one.
+2. If the next item is also silent within 8 s: **re-initialise BASS** (free the streams, `BASS_Free` + `BASS_Init` on the configured device) and retry.
+3. If silence continues for 30 s: start the **emergency playlist** (a local folder of evergreen audio that doesn't depend on the database), and send an **alert**: email, SMS gateway or webhook (for example a WhatsApp or Telegram bot), plus a Windows Event Log entry for any monitoring tool.
+4. When audio returns: log `SILENCE_RECOVERED` with the duration, and send a recovery alert.
+
+**Tests:** T-SIL-1, a file of pure digital silence → detected at 8 s and skipped. T-SIL-2, the default audio device disabled during play → layer 2 detects it and BASS is re-initialised. T-SIL-3, simulate P0-4 (stop the shared channel while the UI says PLAYING) → detected.
+
+### P0-10 Confirmed against real scheduler data (`oats_sample.sql`, 30 Nov and 1 Dec 2026)
+
+I loaded the sample into a local PostgreSQL, ran **the exact SQL that OATS sends**, and replayed the loader logic step by step in a script. The fixtures and the script are in `review_fixtures/` (see its README). The numbers below come from `replay_output.txt`, with OATS started at 14:xx on 30 Nov, which gives `hr = 13`.
+
+**What the data looks like:** each hour has 17 to 26 songs and drops, plus 4 commercial breaks at :00, :15, :30 and :45. `schedule_time` holds the **real planned start time of each item**, not the start of the hour. The planned song time per hour is about 59.9 minutes. Spots are booked on 1 Dec only (48 bookings, 2 spots).
+
+| Finding (review ref) | Result with real data |
+|---|---|
+| P0-3 hour cut-off | 1,250 rows come back (both days). The loader stops after **605**. On 30 Nov, hour 23 is loaded with **1 of its 20 songs**, and **0 of 527** songs for 1 Dec are loaded. So the playlist ends at about 23:00 on the first evening. **Confirmed.** |
+| P0-3 headers | 23 headers. **Hour 12 has no header**, and the headers for hours 0 to 11 carry tomorrow's date (1 Dec) while their items are dated 30 Nov. After the sort, the list starts with "header 1 Dec 00:00" followed by the songs from 30 Nov 00:00. **Confirmed.** |
+| P0-3 displayed times | Because durations accumulate across the whole result set, the time shown for each item is wrong by up to **23 h 05 m**. **235 items** wrap past midnight in `QTime::addMSecs`, and `find_next_schedule_item()`/`cue_item()` compare against these values. **Confirmed. This breaks sequencing long before midnight, not only at midnight.** |
+| P0-3 dangling pointer | The first item of the current hour (14:00) is break **8194**, which has no bookings, so it is dropped and `m_current_playing_item.item` points to a destroyed item. It is masked today only because `set_current_play_item()` (P1-1) overwrites it straight away. The same happens on 1 Dec (break 8290). **Confirmed.** |
+| P0-2 midnight | Even with a *correctly* loaded two-day list in broadcast order, the OATS next-item rule run from the last item of 30 Nov (id 8860, 23:59:56) returns **the same item**. Nothing is cued at midnight, so there is silence. **Confirmed.** |
+| P0-1 / P0-2 timing | Played back to back (songs plus booked spots), 1 Dec adds up to **23:58:05**. Playout runs up to about 2 minutes *ahead* of plan by late evening, so the last item of the day ends around 23:58, and the midnight failure starts about 2 minutes *before* midnight. |
+| Empty breaks | 93 of the 96 breaks on 30 Nov have no bookings, and all 93 are dropped without a log line. That is expected behaviour, but it should be logged (P0-9f, §4). |
+| P0-9a cancelled bookings | There are none in the sample, so this can't be shown with this data. The query still has no filter. |
+
+**Data-quality findings** (for the scheduler and the music library, not for OATS):
+- Three library songs have durations under 1 second: "EVERLASTING (LIVE)" 313 ms, "SET US ON FIRE (LIVE)" 574 ms and "DROWNS THE WHISKEY" 900 ms. The scheduler uses them **108 times** over the two days as hour fillers at hh:59:5x. OATS ends an item by its database duration, so these real songs would be cut off after under a second. Fix the durations in `rave_audio`. Separately, OATS should reject or flag any SONG shorter than a threshold, such as 5 s.
+- 158 items whose audio has `audio_type = JINGLE` are scheduled with `schedule_item_type = SONG`. That affects as-run reporting and music statistics.
+- On 30 Nov, **22 items overlap the previous item** by more than 1 s (for example, a 27 s drop scheduled at 00:09:38 inside a song that runs 00:08:40-00:12:52). There is 1 such overlap on 1 Dec. OATS plays them in sequence, so this only makes the planned-versus-actual comparison noisy. It is still worth looking at in the scheduler.
+- `rave_schedule.booked_spots` is 0 on breaks that do have bookings (for example 8267 has 2). OATS shows it in the break title, "(0 items)" (MW:879-881). Count the bookings instead.
+- `auto_transition` is 1 (DB "Mix") on 1,147 rows, 2 ("Cut") on 135 rows, and NULL on 253 rows. This matters once P0-9d is fixed and the loader starts reading it.
 
 ---
 
@@ -277,7 +359,7 @@ Details and the replacement are in §4.
    - Disable sleep, hibernate and USB selective suspend.
    - Pin Windows Update active hours, or defer updates.
    - Use a fixed audio device ID, and re-initialise BASS on device loss (`BASS_ERROR_DEVICE`).
-7. **Source control.** The OATS folder is not a git repository. Put it, and the sibling modules, under git before making these changes, so each fix can be reviewed and reverted.
+7. **Source control.** *Update:* OATS is under git, in the main Raven repo (`D:\Home\Clients\PMS\Raven`, branch `oats-claude-refactor`), so this item is done. The original note said the OATS folder was not a git repository. Put it, and the sibling modules, under git before making these changes, so each fix can be reviewed and reverted.
 
 ---
 
@@ -417,8 +499,8 @@ Rules:
 
 ## 5. What I need from you to complete the analysis
 
-1. **Database schema (DDL)** for `rave_schedule`, `rave_orderbooking`, `rave_spot`, `rave_spotaudio`, `rave_audio`, `rave_artist`, `rave_client`. Include indexes and triggers.
-2. **Sample data covering a midnight:** two consecutive days of `rave_schedule` plus their `rave_orderbooking` rows, for example 30 Nov and 1 Dec. A CSV or `pg_dump --data-only` of those rows is enough. I need this to confirm P0-3, especially what `schedule_time` holds and whether tomorrow's schedule exists at 23:00.
+1. ~~Database schema~~ **Received** (`raven.sql`, `models.py`). The findings are in P0-9.
+2. ~~Sample data~~ **Received**. The results are in P0-10, and the fixtures are in `review_fixtures/`. Original request: **sample data covering a midnight:** two consecutive days of `rave_schedule` plus their `rave_orderbooking` rows, for example 30 Nov and 1 Dec. A CSV or `pg_dump --data-only` of those rows is enough. I need this to confirm P0-3, especially what `schedule_time` holds and whether tomorrow's schedule exists at 23:00.
 3. **How the schedule is produced:** which tool writes `rave_schedule` (the comment mentions "Sedric"; is that the PGAutoScheduler?), and Traffik for breaks, plus how far ahead they generate. Read access to that code would help confirm the data assumptions.
 4. **Logs from real runs**, especially from any time OATS stopped, went silent or crashed. Tell me what was observed and when. Windows Event Viewer "Application Error" entries for OATS.exe are useful too.
 5. **The rest of the audio module** if you want it covered: `audio.cpp` (`playable_duration`, the markers), `audiocachemanager.h`, `audiocachequeuethread.h`, `cacheupdaterthread.h`. I read the player and tool, but not these in depth.
@@ -428,7 +510,7 @@ Rules:
 ---
 
 ## Appendix: suggested fix order
-1. P0-5 (catch DB exceptions) and P0-6 (bounds and null checks). These are small and stop the crashes.
+1. P0-5 (catch DB exceptions) and P0-6 (bounds and null checks). These are small and stop the crashes. Add P0-9a/b/c/d (cancelled bookings, replay after restart, type and transition codes): each is a few lines, and each one either loses money or corrupts data.
 2. P0-4 (one audio stream per output) and P0-7 (clear the commercial playlist).
 3. P2-1/P2-2 (extract the engine, inject the clock) together with P0-2/P0-3 (`QDateTime`, rewritten loader). These belong together.
 4. P0-1 (horizon refill) and P1-9 (pruning). Then run the T-DAY tests.
