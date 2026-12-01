@@ -499,3 +499,62 @@ class OrderBooking(models.Model):
     comments = models.TextField(null=True, blank=True)
     add_login = models.CharField(max_length=15, null=True, blank=True)
     add_dtime = models.DateTimeField(default=now(), null=True, blank=True)
+
+
+class TemplateHeader(models.Model):
+    name = models.CharField(max_length=255)
+    description = models.TextField(null=True, blank=True)
+    hours = models.CharField(max_length=255, null=True, blank=True)
+    dow = models.CharField(max_length=255, null=True, blank=True)
+    filler_folder = models.ForeignKey(Folder, models.DO_NOTHING, null=True, blank=True)
+    old_id = models.IntegerField(null=True, blank=True)
+    add_login = models.CharField(max_length=15, null=True, blank=True)
+    add_dtime = models.DateTimeField(default=now(), null=True, blank=True)
+
+ITEM_TYPE = (
+        (-1, 'EMPTY'),
+        (0, 'HEADER'),
+        (1, 'SONG'),
+        (2, 'FOLDER'),
+        (3, 'FIRST-COLUMN'),
+        (4, 'COMM-BREAK'),
+        (5, 'SCHEDULE-ITEM'),
+        )
+
+class TemplateItem(models.Model):
+    item_type = models.CharField(max_length=15, choices=ITEM_TYPE, default=-1)
+    start_time = models.TimeField(auto_now=False, auto_now_add=False, null=True)
+    hour = models.IntegerField(default=0, null=True)
+    duration = models.IntegerField(default=0, null=True)
+    title = models.CharField(max_length=255, null=True, blank=True)
+    artist = models.ForeignKey(Artist, models.DO_NOTHING, null=True, blank=True)
+    artist_name = models.CharField(max_length=255, null=True, blank=True)
+    folder = models.ForeignKey(Folder, models.DO_NOTHING, null=True, blank=True)
+    folder_name = models.CharField(max_length=255, null=True, blank=True)
+    item_path = models.CharField(max_length=300, null=True, blank=True)
+    item_id = models.IntegerField(default=-1, null=True)
+    item_row = models.IntegerField(default=0, null=True)
+    item_identifier = models.CharField(max_length=255, null=True, blank=True)
+    template_header = models.ForeignKey(TemplateHeader, models.DO_NOTHING)
+    rotation = models.CharField(max_length=1, null=True, blank=True)
+    genre = models.ForeignKey(Genre, models.DO_NOTHING, null=True, blank=True)
+    add_login = models.CharField(max_length=15, null=True, blank=True)
+    add_dtime = models.DateTimeField(default=now(), null=True, blank=True)
+
+class AutoSchedule(models.Model):
+    schedule_ref = models.IntegerField()
+    schedule_date = models.DateField()
+    template_header = models.ForeignKey(TemplateHeader, models.DO_NOTHING)
+    start_time = models.TimeField(auto_now=False, auto_now_add=False, null=True)
+    schedule_hour = models.IntegerField(default=0, null=True)
+    item_identifier = models.CharField(max_length=255, null=True, blank=True)
+    item_type = models.CharField(max_length=15, choices=ITEM_TYPE, default=-1)
+    item_row = models.IntegerField(default=0, null=True)
+    duration = models.IntegerField(default=0, null=True)
+    title = models.CharField(max_length=255, null=True, blank=True)
+    artist = models.ForeignKey(Artist, models.DO_NOTHING, null=True, blank=True)
+    artist_name = models.CharField(max_length=255, null=True, blank=True)
+    folder = models.ForeignKey(Folder, models.DO_NOTHING, null=True, blank=True)
+    folder_name = models.CharField(max_length=255, null=True, blank=True)
+    audio = models.ForeignKey(Audio, models.DO_NOTHING, null=True, blank=True)
+    audio_path = models.CharField(max_length=300, null=True, blank=True)
