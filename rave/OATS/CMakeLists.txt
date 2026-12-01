@@ -68,6 +68,8 @@ set(PROJECT_SOURCES
         scheduleitem.cpp
         playoutlog.h
         playoutlog.cpp
+        ../framework/ravensetup.h
+        ../framework/ravensetup.cpp
         gridpanel.h
         gridpanel.cpp
         subjectobserver.h
