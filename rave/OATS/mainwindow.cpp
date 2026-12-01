@@ -3133,15 +3133,23 @@ void MainWindow::calculate_trigger_times()
 
     long long current_play_start_time{0};
 
+    // Which output the current item is really on. The item's play_channel label can be
+    // re-assigned by recompute_time(); after a skip or dead-air recovery it then pointed
+    // at the wrong output, the start trigger went to the playing output instead of the
+    // cued one, and automatic playout stopped.
+    const bool current_on_a = (m_current_playing_item.output_panel != nullptr)
+                                  ? (m_current_playing_item.output_panel == m_outputA)
+                                  : (m_current_playing_item.item->play_channel() == ChannelA);
+
     if (m_current_playing_item.item->item_status() == OATS::ItemStatus::PLAYING)
     {
         double audio_duration = m_current_playing_item.item->audio()->playable_duration();
 
-        if (m_current_playing_item.item->play_channel() == "A" ) {
-            current_play_start_time = m_outputA->start_tick_stamp();
-        }else{
-            current_play_start_time = m_outputB->start_tick_stamp();
-        }
+        current_play_start_time = current_on_a ? m_outputA->start_tick_stamp()
+                                               : m_outputB->start_tick_stamp();
+
+        if (current_play_start_time <= 0)
+            return;   // that output has not started: no trigger can be computed yet
 
         // Check if current playing item need to contribute to the Time Mark Yield
         int time_yield = calculate_yield_contribution(m_current_playing_item.item);
@@ -3215,7 +3223,7 @@ void MainWindow::calculate_trigger_times()
             }
 
 
-        if (m_current_playing_item.item->play_channel() == ChannelA){
+        if (current_on_a){
             m_outputB->set_start_trigger_tick_stamp(track_start_mark);
             m_outputB->set_fade_trigger_tick_stamp(fade_start_mark);
         }else{
@@ -3435,9 +3443,16 @@ void MainWindow::play_audio(OATS::OutputPanel* op)
         if (grid_index >= 0 && grid_index < static_cast<int>(m_schedule_grid.size()))
             recompute_time(grid_index);
 
+        // recompute_time() relabels channels by alternating rows; the item on air must
+        // carry the output it is really on (used for triggers and the grid)
+        op->schedule_item()->set_play_channel(op->panel_name() == "B" ? ChannelB : ChannelA);
+
         // Re-time everything after this item from the real start time, so the playlist
         // matches the clock again after a late start, a skip or a dead-air recovery
         retime_from(op->schedule_item(), op);
+
+        // Triggers for the cued item, now that the current output and its start are known
+        calculate_trigger_times();
 
         m_now_play_widget->setTitle(m_current_playing_item.item->audio()->title()->to_qstring());
 
