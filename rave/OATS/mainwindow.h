@@ -401,7 +401,9 @@ private:
     void uncheck_others(QString);
 
     void log_info(const QString);
+    void log_warn(const QString);
     void log_error(const QString);
+    void heartbeat();
 
     void cue_item();
     void highlight_current_hour_header();
@@ -526,6 +528,14 @@ private:
     long long m_dead_air_since{-1};
     bool m_dead_air_alarmed{false};
     bool m_operator_stopped{true};   // true until the first play, and after a STOP
+
+    // Health: heartbeat, loop lag, clock jumps
+    constexpr static int HEARTBEAT_SECS = 60;
+    std::unique_ptr<QTimer> m_heartbeat_timer;
+    qint64 m_started_ms{0};
+    long long m_last_status_tick{-1};
+    qint64 m_last_status_wall{-1};
+    long long m_lag_max_ms{0};
 
 };
 

@@ -9,6 +9,9 @@
 #include <QSettings>
 
 #include "../framework/Logger.h"
+#include "playoutlog.h"
+
+#include <QTimeZone>
 
 #include "../security/authentication.h"
 #include "../security/loginform.h"
@@ -61,34 +64,36 @@ int main(int argc, char *argv[])
 
     QApplication a(argc, argv);
 
-#ifdef LOG_TO_FILE
+    Credentials cred = get_credentials_locally();
 
-    QString log_path = QCoreApplication::applicationDirPath()+"/log";
+    // Playout log: always on. Settings in <app dir>/oats.ini, [log] section:
+    //   dir=<folder> (default <app dir>/log), keep_days=60, debug=false
+    QSettings ini(QCoreApplication::applicationDirPath() + "/oats.ini", QSettings::IniFormat);
+    const QString log_path = ini.value("log/dir", QCoreApplication::applicationDirPath() + "/log").toString();
+    OATS::PlayoutLog::init(log_path,
+                           cred.station_code,
+                           ini.value("log/keep_days", 60).toInt(),
+                           ini.value("log/debug", false).toBool());
+    OATS::PlayoutLog::install_crash_handlers();
 
-    QDir log_dir(log_path);
-    if (!log_dir.exists()){
-        log_dir.mkpath(log_path);
-    }
-
-    QString cur_dtime = QDateTime::currentDateTime().toString("ddMMyyyy");
-    QString log_filepath = log_path+"/oatslog_"+cur_dtime+".log";
-
-    Logger::init(log_filepath);
-
-#endif
+    OATS::PlayoutLog::info("oats", QString("APP_START qt=%1 station=%2 timezone=%3 utc_offset_s=%4 log_dir=\"%5\"")
+                                       .arg(qVersion())
+                                       .arg(cred.station_code)
+                                       .arg(QString::fromUtf8(QTimeZone::systemTimeZoneId()))
+                                       .arg(QDateTime::currentDateTime().offsetFromUtc())
+                                       .arg(log_path));
 
 
     QFile qss("stylesheet.qss");
     qss.open(QFile::ReadOnly);
     a.setStyleSheet(qss.readAll());
 
-    Credentials cred = get_credentials_locally();
-
     const auto auth = cluster_server_authentication(cred.username, cred.password);
 
     if (auth == nullptr) {
-        QString msg = QString("User %1 failed to authenticate in the cluster server.").arg(cred.username);
-        Logger::error(module, msg);
+        QString msg = QString("AUTH_FAILED user=%1 (cluster server)").arg(cred.username);
+        OATS::PlayoutLog::error("oats", msg);
+        OATS::PlayoutLog::shutdown();
         return 0;
     }
 
@@ -98,8 +103,9 @@ int main(int argc, char *argv[])
     StationInfo station_info = auth->station_by_station_code(cred.station_code);
 
     if (station_info.db_name == "") {
-        QString msg = QString("No station with code `%1` found").arg(cred.station_code);
-        Logger::info(module, msg);
+        QString msg = QString("STATION_NOT_FOUND station=%1").arg(cred.station_code);
+        OATS::PlayoutLog::error("oats", msg);
+        OATS::PlayoutLog::shutdown();
         return 0;
     }
 
@@ -123,11 +129,10 @@ int main(int argc, char *argv[])
 
     MainWindow w;
     w.show();
-    bool state = a.exec();
+    const int state = a.exec();
 
-    #ifdef LOG_TO_FILE
-        Logger::clean();
-    #endif
+    OATS::PlayoutLog::info("oats", QString("APP_STOP exit_code=%1").arg(state));
+    OATS::PlayoutLog::shutdown();
 
     return state;
 

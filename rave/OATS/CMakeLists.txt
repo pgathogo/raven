@@ -66,6 +66,8 @@ set(PROJECT_SOURCES
         playlistcontrolwidget.cpp
         scheduleitem.h
         scheduleitem.cpp
+        playoutlog.h
+        playoutlog.cpp
         gridpanel.h
         gridpanel.cpp
         subjectobserver.h

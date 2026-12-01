@@ -75,6 +75,13 @@
 #include "ClockPanel.h"
 #include "MusicStatsPanel.h"
 #include "NowPlayingPanel.h"
+#include "playoutlog.h"
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <psapi.h>
+#pragma comment(lib, "psapi.lib")
+#endif
 
 
 int MainWindow::s_sched_ref{0};
@@ -264,6 +271,14 @@ MainWindow::MainWindow(QWidget *parent)
     m_silence_timer = std::make_unique<QTimer>(this);
     connect(m_silence_timer.get(), &QTimer::timeout, this, &MainWindow::check_silence);
     m_silence_timer->start(SILENCE_POLL_MS);
+
+    m_started_ms = QDateTime::currentMSecsSinceEpoch();
+    m_heartbeat_timer = std::make_unique<QTimer>(this);
+    connect(m_heartbeat_timer.get(), &QTimer::timeout, this, &MainWindow::heartbeat);
+    m_heartbeat_timer->start(HEARTBEAT_SECS * 1000);
+
+    log_info(QString("AUDIO_INIT bass_version=%1 outputs=A,B,C(jingles) loop=off")
+                 .arg(QString::number(BASS_GetVersion(), 16)));
 
     m_jingle_player = std::make_unique<AUDIO::AudioPlayer>();
     m_jingle_player->set_loop(false);
@@ -2649,6 +2664,22 @@ void MainWindow::status_timer()
     int remaining{0};
     auto trigger_ticker = m_audio_tool.get_tick_count();
 
+    // Timer health: loop lag (GUI thread blocked) and wall-clock jumps
+    {
+        const qint64 wall = QDateTime::currentMSecsSinceEpoch();
+        if (m_last_status_tick > 0) {
+            const long long steady_delta = trigger_ticker - m_last_status_tick;
+            const long long wall_delta = wall - m_last_status_wall;
+            m_lag_max_ms = std::max(m_lag_max_ms, steady_delta);
+            if (steady_delta > 200)
+                log_warn(QString("TIMER_LAG expected_ms=25 actual_ms=%1").arg(steady_delta));
+            if (std::llabs(wall_delta - steady_delta) > 2000)
+                log_warn(QString("CLOCK_JUMP wall_delta_ms=%1 steady_delta_ms=%2").arg(wall_delta).arg(steady_delta));
+        }
+        m_last_status_tick = trigger_ticker;
+        m_last_status_wall = wall;
+    }
+
     // Check if hour has changed, highlight hour header
     if (m_current_hour != QTime::currentTime().hour()){
         highlight_current_hour_header();
@@ -3430,6 +3461,25 @@ void MainWindow::stop_audio(OATS::OutputPanel* op)
     {
         const long long played_ms = (op->start_tick_stamp() > 0)
                                         ? m_audio_tool.get_tick_count() - op->start_tick_stamp() : -1;
+        {
+            auto si = op->schedule_item();
+            const long long dur_ms = (si->audio() != nullptr)
+                                         ? static_cast<long long>(si->audio()->playable_duration()) : -1;
+            const QDateTime end = QDateTime::currentDateTime();
+            OATS::PlayoutLog::asrun({
+                si->schedule_type() == OATS::ScheduleType::COMM ? "BREAK" : "ITEM",
+                op->panel_name(), QString::number(si->id()), "",
+                QString::number(si->audio() != nullptr ? si->audio()->id() : -1),
+                si->planned_start().toString(Qt::ISODate),
+                played_ms >= 0 ? end.addMSecs(-played_ms).toString(Qt::ISODateWithMs) : "",
+                end.toString(Qt::ISODateWithMs),
+                QString::number(played_ms), QString::number(dur_ms),
+                (played_ms >= 0 && dur_ms > 0 && played_ms >= dur_ms - 2000) ? "COMPLETE" : "CUT",
+                si->audio() != nullptr ? si->audio()->title()->to_qstring() : "",
+                si->audio() != nullptr && si->schedule_type() != OATS::ScheduleType::COMM
+                    ? si->audio()->full_audio_filename() : ""});
+        }
+
         log_info(QString("ITEM_STOP out=%1 sched_id=%2 played_ms=%3 dur_ms=%4 trans=%5")
                      .arg(op->panel_name()).arg(op->schedule_item()->id()).arg(played_ms)
                      .arg(op->schedule_item()->audio() != nullptr
@@ -5026,6 +5076,17 @@ void MainWindow::on_item_result(const QString& output, int schedule_id, const QS
                              .arg(spot != nullptr ? spot->spot_id : -1)
                              .arg(played_ms).arg(expected_ms).arg(result).arg(file);
 
+    const QDateTime end = QDateTime::currentDateTime();
+    OATS::PlayoutLog::asrun({
+        "SPOT", output, QString::number(schedule_id),
+        QString::number(spot != nullptr ? spot->booking_id : -1),
+        QString::number(spot != nullptr ? spot->audio_id : -1),
+        "",
+        played_ms >= 0 ? end.addMSecs(-played_ms).toString(Qt::ISODateWithMs) : "",
+        end.toString(Qt::ISODateWithMs),
+        QString::number(played_ms), QString::number(expected_ms), result,
+        spot != nullptr ? spot->comm_title : "", file});
+
     if (result == "COMPLETE") {
         log_info(line);
         mark_comm_as_played(schedule_id, base_filename);
@@ -5293,14 +5354,63 @@ bool MainWindow::is_referenced(const OATS::ScheduleItem* si) const
 
 void MainWindow::log_info(const QString info)
 {
-    Logger::info(class_name, info);
+    OATS::PlayoutLog::info("oats", info);
+}
 
+void MainWindow::log_warn(const QString warning)
+{
+    OATS::PlayoutLog::warn("oats", warning);
 }
 
 void MainWindow::log_error(const QString error)
 {
-    Logger::error(class_name, error);
+    OATS::PlayoutLog::error("oats", error);
+}
 
+// One line a minute so a silent log still proves OATS is alive, and so slow leaks or
+// growing lists show up over days.
+void MainWindow::heartbeat()
+{
+    auto status = [](OATS::OutputPanel* op) -> QString {
+        if (op == nullptr)
+            return "NONE";
+        switch (op->panel_status()) {
+        case OATS::PanelStatus::PLAYING: return "PLAYING";
+        case OATS::PanelStatus::CUED:    return "CUED";
+        case OATS::PanelStatus::PAUSED:  return "PAUSED";
+        case OATS::PanelStatus::STOP:    return "STOP";
+        case OATS::PanelStatus::PLAYED:  return "PLAYED";
+        default:                         return "WAITING";
+        }
+    };
+
+    QString process;
+#ifdef Q_OS_WIN
+    PROCESS_MEMORY_COUNTERS_EX pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) {
+        process += QString(" ws_mb=%1 priv_mb=%2").arg(pmc.WorkingSetSize / (1024 * 1024))
+                                                  .arg(pmc.PrivateUsage / (1024 * 1024));
+    }
+    DWORD handles = 0;
+    if (GetProcessHandleCount(GetCurrentProcess(), &handles))
+        process += QString(" handles=%1").arg(handles);
+    process += QString(" gdi=%1 user=%2").arg(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS))
+                                          .arg(GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS));
+#endif
+
+    OATS::PlayoutLog::info("oats.health",
+        QString("HEARTBEAT uptime_s=%1%2 sched_items=%3 comm_breaks=%4 loaded_until=%5 "
+                "out_A=%6 out_B=%7 out_C=%8 operator_stopped=%9 lag_max_ms=%10")
+            .arg((QDateTime::currentMSecsSinceEpoch() - m_started_ms) / 1000)
+            .arg(process)
+            .arg(m_schedule_items.size())
+            .arg(m_comm_breaks.size())
+            .arg(m_loaded_until.toString("yyyy-MM-dd HH:mm"))
+            .arg(status(m_outputA), status(m_outputB), status(m_outputC))
+            .arg(m_operator_stopped ? "yes" : "no")
+            .arg(m_lag_max_ms));
+
+    m_lag_max_ms = 0;
 }
 
 
