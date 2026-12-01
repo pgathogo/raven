@@ -56,6 +56,8 @@ namespace AUDIO
         OutputChannel str_to_channel(QString);
 
         void append_playlist(int, int, QString, QString);
+        void clear_playlist();          // drop queued (not yet started) items
+        void set_loop(bool loop);       // see AudioThread::set_loop
         std::tuple<float, float> audio_levels();
 
         void set_audio_file(const AudioFile);
@@ -102,6 +104,7 @@ namespace AUDIO
         void sig_start_play();
         void sig_stop_play();
         void sig_play_item_index(int, int, int);
+        void play_failed(QString);      // file could not be opened; player moved on
 
         void player_timer_tick();
         void playback_state_changed(PlaybackState);
@@ -117,6 +120,7 @@ namespace AUDIO
     private:
         void init_connections();
         void set_state(PlaybackState state);
+        bool start_file(const QString& audio_file);
 
         std::unique_ptr<AudioThread> m_audio_thread;
         AudioFile m_audio_file;

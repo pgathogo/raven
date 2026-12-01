@@ -102,14 +102,14 @@ bool AudioThread::start_channel(const QString& filename, bool prescan)
 {
     free_channel();
 
-    DWORD stream_flags = BASS_SAMPLE_LOOP;
+    DWORD stream_flags = m_loop ? BASS_SAMPLE_LOOP : 0;
     if (prescan)
         stream_flags |= BASS_STREAM_PRESCAN;    // pin-point seeking for VBR MP3 etc.
 
     DWORD ch = open_stream(filename, stream_flags);
     bool is_music = false;
     if (!ch) {
-        ch = open_music(filename, BASS_MUSIC_RAMP | BASS_SAMPLE_LOOP, 1);
+        ch = open_music(filename, BASS_MUSIC_RAMP | (m_loop ? BASS_SAMPLE_LOOP : 0), 1);
         is_music = (ch != 0);
     }
     if (!ch) {
@@ -186,14 +186,20 @@ float AudioThread::audio_bitrate(QString audio_file)
 // ---------------------------------------------------------------------------
 // playback
 // ---------------------------------------------------------------------------
-void AudioThread::play(QString filename)
+bool AudioThread::play(QString filename)
 {
-    if (!start_channel(filename))
-        return;
+    if (!start_channel(filename)) {
+        // start_channel() has already freed the previous stream; make sure the
+        // update timer does not keep reporting a channel that no longer exists.
+        timer->stop();
+        playing = false;
+        return false;
+    }
 
     BASS_ChannelPlay(m_channel, true);
     timer->start();                 // keeps whatever interval set_timer_interval() chose
     playing = true;
+    return true;
 }
 
 void AudioThread::play_from_position(QString filename, int position)

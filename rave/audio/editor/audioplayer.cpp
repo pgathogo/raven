@@ -87,28 +87,58 @@ namespace AUDIO
 
     }
 
-    void AudioPlayer::play_audio(QString audio_file)
+    bool AudioPlayer::start_file(const QString& audio_file)
     {
         m_played_audio = audio_file;
-        m_audio_thread->play(audio_file);
+
+        if (!m_audio_thread->play(audio_file)) {
+            m_playback_state = PlaybackState::StoppedState;
+            emit play_failed(audio_file);
+            emit playback_state_changed(PlaybackState::StoppedState);
+            return false;
+        }
+
         m_playback_state = PlaybackState::PlayingState;
         emit sig_start_play();
         emit playback_state_changed(PlaybackState::PlayingState);
+        return true;
+    }
+
+    void AudioPlayer::play_audio(QString audio_file)
+    {
+        start_file(audio_file);
     }
 
 
     void AudioPlayer::play_audio()
     {
-        if (m_playlist.size() > 0) {
-            play_audio(m_playlist[0].audio_filename);
-
-            emit sig_play_item_index(m_playlist[0].grid_index,
-                                     m_playlist[0].schedule_id,
-                                     AudioPlayer::play_counter++);
-
+        // Play the next playable item. A file that cannot be opened is reported
+        // (play_failed) and skipped, so one bad spot no longer stalls the rest
+        // of a commercial break.
+        while (!m_playlist.empty()) {
+            const PlayList item = m_playlist.front();
             m_playlist.erase(m_playlist.begin());
             --AudioPlayer::play_list_index;
+
+            const int item_index = AudioPlayer::play_counter++;
+
+            if (start_file(item.audio_filename)) {
+                emit sig_play_item_index(item.grid_index, item.schedule_id, item_index);
+                return;
+            }
         }
+    }
+
+    void AudioPlayer::clear_playlist()
+    {
+        AudioPlayer::play_list_index -= static_cast<int>(m_playlist.size());
+        m_playlist.clear();
+    }
+
+    void AudioPlayer::set_loop(bool loop)
+    {
+        if (m_audio_thread != nullptr)
+            m_audio_thread->set_loop(loop);
     }
 
     void AudioPlayer::append_playlist(int grid_index, int schedule_id, QString output, QString filename)

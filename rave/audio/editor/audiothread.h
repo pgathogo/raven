@@ -64,6 +64,11 @@ class AudioThread : public QThread
 
         bool playing = false;
         void run();
+
+        // Playout (OATS) must never loop a stream: the end sync is then the only
+        // thing that ends a track, and a lost sync would loop it on air forever.
+        // Default stays true so the editor/explorer behaviour is unchanged.
+        void set_loop(bool loop) { m_loop = loop; }
         float audio_sample_rate(QString);
         float audio_bitrate(QString audio_file);
         std::tuple<float, float> channel_levels();
@@ -103,13 +108,14 @@ class AudioThread : public QThread
         QTimer* timer = nullptr;
         std::atomic<bool> m_end_of_music{true}; // set from BASS' sync thread
         float m_volume = 1.0f;
+        bool m_loop = true;
     signals:
         void end_of_playback();
         void current_position(double position, double total);
         void current_peak(float fft[1024]);
         void timer_tick();
     public slots:
-        void play(QString filepath);
+        bool play(QString filepath);   // false if the file could not be opened
         void play_from_position(QString filename, int position);
         void pause();
         void resume();
