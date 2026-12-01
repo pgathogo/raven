@@ -93,6 +93,9 @@ class AudioThread : public QThread
         double position_seconds() const;
         double length_seconds() const;
         bool is_active() const;                 // playing or paused
+        /// Silence monitor: RMS level (0..1, mono) over the last `window` seconds of the
+        /// current stream, or -1 if no stream is actually playing (stopped, stalled, failed).
+        float rms_level(float window = 0.25f) const;
         /// Linear volume 0..1; also applied to channels created later.
         void set_volume(float volume);
         float volume() const { return m_volume; }

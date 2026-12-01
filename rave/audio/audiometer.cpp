@@ -169,6 +169,12 @@ AudioMeter::AudioMeter(std::shared_ptr<AudioPlayer> audio_player, QWidget *paren
 
     }
 
+    void AudioMeter::set_player(std::shared_ptr<AudioPlayer> audio_player)
+    {
+        if (audio_player != nullptr)
+            m_audio_player = std::move(audio_player);
+    }
+
     void AudioMeter::set_tick_color(const QColor color)
     {
         m_tick_color = color;

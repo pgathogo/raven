@@ -18,6 +18,7 @@ namespace AUDIO
         void start_meter();
         void stop_meter();
         void set_tick_color(const QColor);
+        void set_player(std::shared_ptr<AudioPlayer>);   // meter follows the output on air
 
     signals:
 

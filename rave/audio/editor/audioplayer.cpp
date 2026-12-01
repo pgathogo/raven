@@ -8,8 +8,6 @@ namespace AUDIO
 
     AudioPlayer::OutputChannel current_output_channel = AudioPlayer::OutputChannel::ChannelA;
 
-    int AudioPlayer::play_list_index = 0;
-    int AudioPlayer::play_counter = 0;
 
     AudioPlayer::AudioPlayer()
         :m_audio_thread{nullptr}
@@ -89,14 +87,19 @@ namespace AUDIO
 
     bool AudioPlayer::start_file(const QString& audio_file)
     {
+        finish_file(false);     // whatever was playing on this player is cut now
         m_played_audio = audio_file;
 
         if (!m_audio_thread->play(audio_file)) {
             m_playback_state = PlaybackState::StoppedState;
             emit play_failed(audio_file);
+            emit item_result(m_current_schedule_id, audio_file, -1, false);
             emit playback_state_changed(PlaybackState::StoppedState);
             return false;
         }
+
+        m_file_active = true;
+        m_file_clock.start();
 
         m_playback_state = PlaybackState::PlayingState;
         emit sig_start_play();
@@ -106,7 +109,26 @@ namespace AUDIO
 
     void AudioPlayer::play_audio(QString audio_file)
     {
+        finish_file(false);
+        m_current_schedule_id = -1;
         start_file(audio_file);
+    }
+
+    void AudioPlayer::finish_file(bool completed)
+    {
+        if (!m_file_active)
+            return;
+
+        m_file_active = false;
+        emit item_result(m_current_schedule_id, m_played_audio, m_file_clock.elapsed(), completed);
+
+        if (completed)
+            emit audio_played(m_played_audio);
+    }
+
+    float AudioPlayer::rms_level(float window)
+    {
+        return (m_audio_thread != nullptr) ? m_audio_thread->rms_level(window) : -1.0f;
     }
 
 
@@ -121,6 +143,9 @@ namespace AUDIO
             --AudioPlayer::play_list_index;
 
             const int item_index = AudioPlayer::play_counter++;
+
+            finish_file(false);
+            m_current_schedule_id = item.schedule_id;
 
             if (start_file(item.audio_filename)) {
                 emit sig_play_item_index(item.grid_index, item.schedule_id, item_index);
@@ -157,7 +182,8 @@ namespace AUDIO
     {
         qDebug() << ">>> Audio Player::stop_play >>>";
 
-        emit audio_played(m_played_audio);
+        // A stop before the natural end is a cut, not a play (proof of play)
+        finish_file(false);
 
         if (m_audio_thread != nullptr)
             m_audio_thread->stop();
@@ -169,8 +195,7 @@ namespace AUDIO
 
     void AudioPlayer::fade_audio()
     {
-        emit audio_played(m_played_audio);
-
+        // The result is reported when the faded file is stopped (stop_play)
         if (m_audio_thread != nullptr)
             m_audio_thread->fade_audio();
     }
@@ -211,9 +236,10 @@ namespace AUDIO
         //m_audio_thread->stop();
         qDebug() << "Audio Player::end_of_playback";
 
-        stop_play();
+        // Natural end (BASS end sync): report the file once, as completed
+        finish_file(true);
 
-        emit audio_played(m_played_audio);
+        stop_play();
 
         // Was: "if (AudioPlayer::play_list_index > 0)". That counter is static, i.e.
         // shared by every AudioPlayer, so a second player (e.g. the waveform editor's)

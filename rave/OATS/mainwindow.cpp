@@ -257,15 +257,13 @@ MainWindow::MainWindow(QWidget *parent)
     // qInfo() << "Start timers...";
     // start_timers();
 
-    m_audio_player = std::make_shared<AUDIO::AudioPlayer>();
-    m_audio_player->set_loop(false);
-    connect(m_audio_player.get(), &AUDIO::AudioPlayer::play_failed, this,
-            [this](QString file){ log_error("PLAY_FAILED file=\""+file+"\" (skipped)"); });
-    connect(m_audio_player.get(), &AUDIO::AudioPlayer::end_of_play, this, &MainWindow::end_of_play);
-    connect(m_audio_player.get(), &AUDIO::AudioPlayer::play_next, this, &MainWindow::play_next);
-    connect(m_audio_player.get(), &AUDIO::AudioPlayer::audio_played, this, &MainWindow::audio_played);
-    connect(m_audio_player.get(), &AUDIO::AudioPlayer::sig_start_play, this, &MainWindow::play_started);
-    connect(m_audio_player.get(), &AUDIO::AudioPlayer::sig_play_item_index, this, &MainWindow::play_item_index);
+    // One player (one BASS stream) per output: starting B no longer cuts A (review P0-4)
+    setup_output_player(m_audio_player, "A");
+    setup_output_player(m_audio_player_b, "B");
+
+    m_silence_timer = std::make_unique<QTimer>(this);
+    connect(m_silence_timer.get(), &QTimer::timeout, this, &MainWindow::check_silence);
+    m_silence_timer->start(SILENCE_POLL_MS);
 
     m_jingle_player = std::make_unique<AUDIO::AudioPlayer>();
     m_jingle_player->set_loop(false);
@@ -1650,8 +1648,7 @@ void MainWindow::stop_button(OATS::OutputPanel* op)
     if (op->panel_status() == OATS::PanelStatus::PLAYING)
     {
         op->schedule_item()->set_transition_type(OATS::TransitionType::STOP);
-        stop_audio(op);
-        m_audio_player->stop_play();
+        stop_audio(op);   // stops only this output's player
 
         for(auto const& op : m_output_panels)
         {
@@ -2680,8 +2677,7 @@ void MainWindow::status_timer()
         if ( m_outputA->start_trigger_tick_stamp() > -1 &&
              m_outputA->start_trigger_tick_stamp() <= (trigger_ticker) )
         {
-            if (m_outputB->panel_status() == OATS::PanelStatus::PLAYING)
-                stop_audio(m_outputB);
+            hand_over(m_outputB);   // MIX fades B out, anything else stops it
 
             play_audio(m_outputA);
         }
@@ -2744,11 +2740,8 @@ void MainWindow::status_timer()
         if (m_outputB->start_trigger_tick_stamp() > -1  &&
             m_outputB->start_trigger_tick_stamp() <= (trigger_ticker) )
         {
-            // A and B share one audio stream: starting B cuts A, so close A out
-            // first. Previously this tested m_outputB, A stayed "PLAYING" and its
-            // later stop_audio() stopped the shared stream - i.e. silenced B.
-            if (m_outputA->panel_status() == OATS::PanelStatus::PLAYING)
-                stop_audio(m_outputA);
+            // Each output has its own stream now: MIX fades A out, anything else stops it
+            hand_over(m_outputA);
 
             play_audio(m_outputB);
         }
@@ -3323,10 +3316,16 @@ void MainWindow::play_audio(OATS::OutputPanel* op)
 
         int grid_index = index_of(op->schedule_item()->schedule_ref());
 
+        // This output's own player (A and B no longer share one stream)
+        auto player = player_for(op);
+        m_audio_meter->set_player(op->panel_name() == "B" ? m_audio_player_b : m_audio_player);
+        m_operator_stopped = false;
+        m_silence[op->panel_name()] = SilenceWatch{};
+
         if (op->schedule_item()->schedule_type() == OATS::ScheduleType::COMM)
         {
             // Never start a break on top of spots left over from a previous one
-            m_audio_player->clear_playlist();
+            player->clear_playlist();
 
             auto break_items = m_comm_breaks[op->schedule_item()->id()];
 
@@ -3340,7 +3339,7 @@ void MainWindow::play_audio(OATS::OutputPanel* op)
                 QString msg = QString("Play Comm: OP: %1  :Audio: %2").arg(op->panel_name()).arg(audio_file);
                 log_info(msg);
 
-                m_audio_player->append_playlist(grid_index,
+                player->append_playlist(grid_index,
                                                 op->schedule_item()->id(),
                                                 op->panel_name(),
                                                 audio_file);
@@ -3348,7 +3347,7 @@ void MainWindow::play_audio(OATS::OutputPanel* op)
 
             log_info("** Comm Playing Audio ** ");
 
-            m_audio_player->play_audio();
+            player->play_audio();
 
         }else{
             auto audio = op->schedule_item()->audio();
@@ -3359,7 +3358,7 @@ void MainWindow::play_audio(OATS::OutputPanel* op)
             QString msg = QString("Play: %1").arg(audio_filepath);
             log_info(msg);
 
-            m_audio_player->play_audio(audio_filepath);
+            player->play_audio(audio_filepath);
         }
 
         // int grid_index = index_of(op->schedule_item()->schedule_ref());
@@ -3373,7 +3372,7 @@ void MainWindow::play_audio(OATS::OutputPanel* op)
         int next_id = next_output_panel_id(op->id());
         auto next_output_panel = find_output_panel(next_id);
 
-        auto next_schedule_item = find_next_schedule_item(op->schedule_item());
+        auto next_schedule_item = find_next_playable(op->schedule_item());
 
         if (next_schedule_item != nullptr && next_output_panel != nullptr &&
             m_current_playing_item.item != next_schedule_item)
@@ -3422,9 +3421,21 @@ void MainWindow::stop_audio(OATS::OutputPanel* op)
     if (op == nullptr)
         return;
 
+    const auto stopped_transition = (op->schedule_item() != nullptr)
+                                        ? op->schedule_item()->transition_type()
+                                        : OATS::TransitionType::STOP;
+
     if (op->schedule_item() != nullptr &&
         op->schedule_item()->item_status() == OATS::ItemStatus::PLAYING)
     {
+        const long long played_ms = (op->start_tick_stamp() > 0)
+                                        ? m_audio_tool.get_tick_count() - op->start_tick_stamp() : -1;
+        log_info(QString("ITEM_STOP out=%1 sched_id=%2 played_ms=%3 dur_ms=%4 trans=%5")
+                     .arg(op->panel_name()).arg(op->schedule_item()->id()).arg(played_ms)
+                     .arg(op->schedule_item()->audio() != nullptr
+                              ? static_cast<long long>(op->schedule_item()->audio()->playable_duration()) : -1)
+                     .arg(stoq(op->schedule_item()->transition_type_text())));
+
         op->set_panel_status(OATS::PanelStatus::PLAYED);
         op->set_start_trigger_tick_stamp(-1);
         op->set_fade_trigger_tick_stamp(-1);
@@ -3448,8 +3459,11 @@ void MainWindow::stop_audio(OATS::OutputPanel* op)
         }
     }
 
-    m_audio_player->stop_play();
-    m_audio_player->clear_playlist();   // a stopped break must not leave spots queued
+    // Stop only this output's player (A and B used to share one stream)
+    if (auto player = player_for(op); player != nullptr) {
+        player->stop_play();
+        player->clear_playlist();   // a stopped break must not leave spots queued
+    }
 
     //display_schedule(ui->gridScroll->value()+1);
     display_schedule();
@@ -3461,10 +3475,21 @@ void MainWindow::stop_audio(OATS::OutputPanel* op)
     op->update_progress_bar(0);
     op->clear_panel();
 
-    // m_play_mode_panel->update_ouput_status_label(OATS::PlayMode::Stop,"");
-    m_now_play_widget->setTitle("");
+    // With overlapping outputs the other one may already be on air: leave it alone
+    const bool other_playing =
+        (op != m_outputA && m_outputA != nullptr && m_outputA->panel_status() == OATS::PanelStatus::PLAYING) ||
+        (op != m_outputB && m_outputB != nullptr && m_outputB->panel_status() == OATS::PanelStatus::PLAYING);
 
-    broadcast_player_mode(OATS::PlayerMode::Stop);
+    if (!other_playing) {
+        // m_play_mode_panel->update_ouput_status_label(OATS::PlayMode::Stop,"");
+        m_now_play_widget->setTitle("");
+        broadcast_player_mode(OATS::PlayerMode::Stop);
+
+        // A STOP transition (scheduled or the operator's Stop button) is intentional
+        // silence: the dead-air monitor must not restart playout.
+        if (op->panel_name() != "C" && stopped_transition == OATS::TransitionType::STOP)
+            m_operator_stopped = true;
+    }
 
 }
 
@@ -3486,7 +3511,7 @@ void MainWindow::fade_audio(OATS::OutputPanel* op)
             return;
         }
 
-        m_audio_player->fade_audio();
+        player_for(op)->fade_audio();
     }
 }
 
@@ -3506,7 +3531,7 @@ void MainWindow::pause_audio(OATS::OutputPanel* op)
         op->set_pause_tick_stamp(m_audio_tool.get_tick_count());
         op->schedule_item()->notify();
 
-        m_audio_player->pause_audio();
+        player_for(op)->pause_audio();
 
         // m_play_mode_panel->update_ouput_status_label(OATS::PlayMode::Paused,
         //                                              op->panel_name());
@@ -3566,7 +3591,7 @@ void MainWindow::resume_audio(OATS::OutputPanel* op)
     QString audio_file = QString::fromStdString(audio_filename);
 
 
-    m_audio_player->resume_audio();
+    player_for(op)->resume_audio();
     display_schedule();
 
     QString msg = QString("Resume play: %1").arg(audio_file);
@@ -3615,7 +3640,8 @@ void MainWindow::mark_comm_as_played(int schedule_id, const QString base_filenam
 
         log_info("Comm: "+comm_break.base_filename);
 
-        if (comm_break.base_filename == base_filename) {
+        // Skip spots already marked: the same spot can be booked twice in one break
+        if (comm_break.base_filename == base_filename && !comm_break.break_played) {
             log_info("Mark: "+base_filename);
             comm_break.break_played = true;
             comm_break.db_persisted = false;
@@ -4408,7 +4434,7 @@ void MainWindow::cue_item()
         return;
     }
 
-    auto next_schedule_item = find_next_schedule_item(m_current_playing_item.item);
+    auto next_schedule_item = find_next_playable(m_current_playing_item.item);
 
     if (next_schedule_item == nullptr || next_schedule_item->audio() == nullptr) {
         qDebug() << "Next item Audio is null";
@@ -4767,8 +4793,8 @@ void MainWindow::fetch_commercial_from_db(int schedule_id)
 
 void MainWindow::end_of_play()
 {
+    // No longer connected: each output's player reports through on_player_end(output).
     qDebug() << "Audio play finished.";
-    m_audio_player->stop_play();
 }
 
 void MainWindow::play_next()
@@ -4868,6 +4894,348 @@ void MainWindow::print_output_status()
         qDebug() << "PANEL STATUS: "<< panel->panel_name() << ": "<< panel->panel_status_text();
     }
 
+}
+
+// ---------------------------------------------------------------------------
+// Per-output players, end-of-audio handling, cue-time checks, silence monitor
+// ---------------------------------------------------------------------------
+
+void MainWindow::setup_output_player(std::shared_ptr<AUDIO::AudioPlayer>& player, const QString& output)
+{
+    player = std::make_shared<AUDIO::AudioPlayer>();
+    player->set_loop(false);
+
+    connect(player.get(), &AUDIO::AudioPlayer::play_failed, this, [this, output](QString file) {
+        log_error(QString("OPEN_FAILED out=%1 file=\"%2\" action=SKIP").arg(output, file));
+    });
+    connect(player.get(), &AUDIO::AudioPlayer::end_of_play, this, [this, output]() {
+        on_player_end(output);
+    });
+    connect(player.get(), &AUDIO::AudioPlayer::item_result, this,
+            [this, output](int schedule_id, QString file, qint64 played_ms, bool completed) {
+        on_item_result(output, schedule_id, file, played_ms, completed);
+    });
+    connect(player.get(), &AUDIO::AudioPlayer::sig_play_item_index, this, &MainWindow::play_item_index);
+}
+
+AUDIO::AudioPlayer* MainWindow::player_for(OATS::OutputPanel* op)
+{
+    if (op != nullptr && op->panel_name() == "B")
+        return m_audio_player_b.get();
+    if (op != nullptr && op->panel_name() == "C")
+        return m_jingle_player.get();
+    return m_audio_player.get();
+}
+
+// The outgoing output when the next item starts. Each output has its own stream, so a
+// MIX can overlap: fade the outgoing output and let its countdown stop it. Any other
+// transition stops it straight away.
+void MainWindow::hand_over(OATS::OutputPanel* from)
+{
+    if (from == nullptr || from->panel_status() != OATS::PanelStatus::PLAYING)
+        return;
+
+    auto si = from->schedule_item();
+
+    if (si != nullptr && si->transition_type() == OATS::TransitionType::MIX) {
+        if (!from->forced_fade_out())
+            fade_audio(from);
+    } else {
+        stop_audio(from);
+    }
+}
+
+// BASS reports that the last file on this output's player really finished.
+// Until now OATS waited for the database duration to run out, which gave dead air
+// whenever a file was shorter than the database said.
+void MainWindow::on_player_end(const QString& output)
+{
+    OATS::OutputPanel* op = (output == "B") ? m_outputB : m_outputA;
+
+    if (op == nullptr || op->panel_status() != OATS::PanelStatus::PLAYING)
+        return;   // already stopped by the countdown or the operator
+
+    auto si = op->schedule_item();
+    const long long played_ms = (op->start_tick_stamp() > 0)
+                                    ? m_audio_tool.get_tick_count() - op->start_tick_stamp() : -1;
+    const long long dur_ms = (si != nullptr && si->audio() != nullptr)
+                                 ? static_cast<long long>(si->audio()->playable_duration()) : -1;
+
+    log_info(QString("AUDIO_ENDED out=%1 sched_id=%2 played_ms=%3 dur_ms=%4%5")
+                 .arg(output).arg(si != nullptr ? si->id() : -1).arg(played_ms).arg(dur_ms)
+                 .arg((dur_ms > 0 && played_ms >= 0 && dur_ms - played_ms > 2000) ? " note=shorter_than_db" : ""));
+
+    OATS::OutputPanel* other = (op == m_outputA) ? m_outputB : m_outputA;
+
+    // Start the next item now if it was going to start automatically anyway
+    const bool start_next = other != nullptr
+                            && other->panel_status() == OATS::PanelStatus::CUED
+                            && other->start_trigger_tick_stamp() > -1
+                            && si != nullptr
+                            && si->transition_type() != OATS::TransitionType::STOP;
+
+    stop_audio(op);
+
+    if (start_next) {
+        log_info(QString("EARLY_START out=%1 reason=previous_audio_ended").arg(other->panel_name()));
+        play_audio(other);
+    }
+}
+
+// One result per file a player started (songs, and each spot of a break).
+void MainWindow::on_item_result(const QString& output, int schedule_id, const QString& file,
+                                qint64 played_ms, bool completed)
+{
+    if (schedule_id < 0) {
+        log_info(QString("AUDIO_RESULT out=%1 played_ms=%2 result=%3 file=\"%4\"")
+                     .arg(output).arg(played_ms)
+                     .arg(played_ms < 0 ? "FAILED" : (completed ? "COMPLETE" : "CUT"))
+                     .arg(file));
+        return;
+    }
+
+    // A spot in a commercial break
+    const QString base_filename = QFileInfo(file).baseName();
+
+    const CommBreak* spot = nullptr;
+    if (auto it = m_comm_breaks.find(schedule_id); it != m_comm_breaks.end()) {
+        for (const auto& cb : it->second) {
+            if (cb.base_filename == base_filename && !cb.break_played) {
+                spot = &cb;
+                break;
+            }
+        }
+    }
+
+    const int expected_ms = (spot != nullptr) ? spot->duration : -1;
+
+    // Proof of play: a spot counts as played if it ran to its end (or to within the
+    // tolerance of its booked length). A cut spot is logged so traffic can make it good.
+    QString result;
+    if (played_ms < 0)
+        result = "FAILED";
+    else if (completed || (expected_ms > 0 && played_ms >= expected_ms - SPOT_TOLERANCE_MS))
+        result = "COMPLETE";
+    else
+        result = "CUT";
+
+    const QString line = QString("SPOT_END out=%1 sched_id=%2 booking_id=%3 spot_id=%4 played_ms=%5 "
+                                 "expected_ms=%6 result=%7 file=\"%8\"")
+                             .arg(output).arg(schedule_id)
+                             .arg(spot != nullptr ? spot->booking_id : -1)
+                             .arg(spot != nullptr ? spot->spot_id : -1)
+                             .arg(played_ms).arg(expected_ms).arg(result).arg(file);
+
+    if (result == "COMPLETE") {
+        log_info(line);
+        mark_comm_as_played(schedule_id, base_filename);
+    } else {
+        log_error(line);
+    }
+}
+
+// Next item to cue, skipping items whose audio cannot be played.
+OATS::ScheduleItem* MainWindow::find_next_playable(OATS::ScheduleItem* current_item)
+{
+    for (int attempt = 0; attempt < 50; ++attempt) {
+        auto next = find_next_schedule_item(current_item);
+        if (next == nullptr || verify_playable(next))
+            return next;
+        // verify_playable() marked it ERROR_01, so the next search skips it
+    }
+    log_error("NO_PLAYABLE_ITEM 50 items in a row failed the cue check");
+    return nullptr;
+}
+
+// Cue-time check: the file exists and the duration is usable. For a break, every spot
+// is checked; missing spots are dropped (and logged) so the rest of the break still airs.
+bool MainWindow::verify_playable(OATS::ScheduleItem* si)
+{
+    if (si == nullptr || si->audio() == nullptr)
+        return false;
+
+    auto fail = [&](const QString& why) {
+        si->set_item_status(OATS::ItemStatus::ERROR_01);
+        si->notify();
+        log_error(QString("ITEM_SKIP sched_id=%1 ref=%2 planned=%3 reason=%4 title=\"%5\"")
+                      .arg(si->id()).arg(si->schedule_ref())
+                      .arg(si->planned_start().toString("yyyy-MM-dd HH:mm:ss"))
+                      .arg(why).arg(si->audio()->title()->to_qstring()));
+        return false;
+    };
+
+    if (si->schedule_type() == OATS::ScheduleType::COMM)
+    {
+        auto it = m_comm_breaks.find(si->id());
+        if (it == m_comm_breaks.end() || it->second.empty())
+            return fail("BREAK_HAS_NO_SPOTS");
+
+        auto& spots = it->second;
+        std::erase_if(spots, [&](const CommBreak& cb) {
+            if (cb.break_played)
+                return false;
+            const QString base = QString::fromStdString(m_audio_tool.make_audio_filename(cb.audio_id));
+            const QString file = cb.filepath + base + "." + cb.file_extension;
+            if (m_audio_tool.audio_exist(file) && cb.duration > 0)
+                return false;
+            log_error(QString("SPOT_SKIP sched_id=%1 booking_id=%2 spot_id=%3 audio_id=%4 reason=%5 file=\"%6\"")
+                          .arg(cb.schedule_id).arg(cb.booking_id).arg(cb.spot_id).arg(cb.audio_id)
+                          .arg(cb.duration > 0 ? "FILE_MISSING" : "NO_DURATION").arg(file));
+            return true;
+        });
+
+        const int duration = get_comm_duration(si->id());
+        if (spots.empty() || duration <= 0)
+            return fail("NO_PLAYABLE_SPOTS");
+
+        si->set_current_time(duration);
+        si->audio()->set_duration(duration);
+        si->audio()->set_title(si->schedule_time().toString("HH:mm").toStdString() +
+                               " Commercial Break (" + std::to_string(spots.size()) + " items)");
+        return true;
+    }
+
+    if (si->audio()->playable_duration() <= 0)
+        return fail("NO_DURATION");
+
+    if (!m_audio_tool.audio_exist(si->audio()->full_audio_filename()))
+        return fail(QString("FILE_MISSING file=\"%1\"").arg(si->audio()->full_audio_filename()));
+
+    return true;
+}
+
+// Stops `op` and starts the next item (silence detected, etc.).
+void MainWindow::skip_to_next(OATS::OutputPanel* op, const QString& reason)
+{
+    if (op == nullptr)
+        return;
+
+    auto si = op->schedule_item();
+    log_error(QString("ITEM_SKIP out=%1 sched_id=%2 reason=%3")
+                  .arg(op->panel_name()).arg(si != nullptr ? si->id() : -1).arg(reason));
+
+    OATS::OutputPanel* other = (op == m_outputA) ? m_outputB : m_outputA;
+
+    stop_audio(op);
+
+    if (other != nullptr && other->panel_status() != OATS::PanelStatus::CUED)
+        cue_item();
+
+    if (other != nullptr && other->panel_status() == OATS::PanelStatus::CUED)
+        play_audio(other);
+    else if (op->panel_status() == OATS::PanelStatus::CUED)
+        play_audio(op);
+    else
+        log_error(QString("SKIP_FAILED out=%1 nothing cued to play").arg(op->panel_name()));
+}
+
+// Layer 1 dead-air monitor (review P0-12): every SILENCE_POLL_MS, check the RMS level of
+// each output that OATS believes is playing. Below SILENCE_LEVEL for SILENCE_SECS means
+// dead air: log it and skip to the next item. Also detects "nothing is playing" when
+// the operator has not stopped playout.
+void MainWindow::check_silence()
+{
+    const long long now = m_audio_tool.get_tick_count();
+
+    struct Out { QString name; OATS::OutputPanel* op; AUDIO::AudioPlayer* player; };
+    const Out outs[] = { {"A", m_outputA, m_audio_player.get()},
+                         {"B", m_outputB, m_audio_player_b.get()} };
+
+    bool any_playing = false;
+    bool any_paused = false;
+
+    for (const auto& o : outs)
+    {
+        auto& w = m_silence[o.name];
+
+        if (o.op != nullptr && o.op->panel_status() == OATS::PanelStatus::PAUSED)
+            any_paused = true;
+
+        if (o.op == nullptr || o.player == nullptr || o.op->panel_status() != OATS::PanelStatus::PLAYING) {
+            w = SilenceWatch{};
+            continue;
+        }
+
+        any_playing = true;
+
+        // Grace period after a start (intros), and no check while fading out
+        if (o.op->start_tick_stamp() <= 0 || now - o.op->start_tick_stamp() < SILENCE_GRACE_MS ||
+            o.op->forced_fade_out()) {
+            w.quiet_since = -1;
+            continue;
+        }
+
+        const float level = o.player->rms_level(0.25f);
+
+        if (level >= SILENCE_LEVEL) {
+            if (w.alarmed)
+                log_info(QString("SILENCE_RECOVERED out=%1 quiet_ms=%2").arg(o.name).arg(now - w.quiet_since));
+            w = SilenceWatch{};
+            continue;
+        }
+
+        if (w.quiet_since < 0)
+            w.quiet_since = now;
+
+        if (!w.alarmed && now - w.quiet_since >= SILENCE_SECS * 1000LL) {
+            w.alarmed = true;
+            auto si = o.op->schedule_item();
+            log_error(QString("SILENCE_DETECTED out=%1 sched_id=%2 audio_id=%3 level_db=%4 stream=%5 "
+                              "quiet_ms=%6 action=SKIP file=\"%7\"")
+                          .arg(o.name)
+                          .arg(si != nullptr ? si->id() : -1)
+                          .arg((si != nullptr && si->audio() != nullptr) ? si->audio()->id() : -1)
+                          .arg(level > 0.0f ? QString::number(20.0 * std::log10(level), 'f', 1) : "-inf")
+                          .arg(level < 0.0f ? "not_playing" : "quiet")
+                          .arg(now - w.quiet_since)
+                          .arg((si != nullptr && si->audio() != nullptr) ? si->audio()->full_audio_filename() : ""));
+            skip_to_next(o.op, "SILENCE");
+            return;   // states changed; check again next tick
+        }
+    }
+
+    const bool jingle_playing = (m_outputC != nullptr && m_outputC->panel_status() == OATS::PanelStatus::PLAYING);
+
+    if (any_playing || any_paused || jingle_playing || m_operator_stopped) {
+        if (m_dead_air_alarmed)
+            log_info(QString("DEAD_AIR_RECOVERED quiet_ms=%1").arg(now - m_dead_air_since));
+        m_dead_air_since = -1;
+        m_dead_air_alarmed = false;
+        return;
+    }
+
+    if (m_dead_air_since < 0)
+        m_dead_air_since = now;
+
+    if (!m_dead_air_alarmed && now - m_dead_air_since >= DEAD_AIR_SECS * 1000LL) {
+        m_dead_air_alarmed = true;
+        log_error(QString("DEAD_AIR nothing playing for %1 ms and playout not stopped by the operator; "
+                          "loaded_until=%2 action=CUE_AND_PLAY")
+                      .arg(now - m_dead_air_since).arg(m_loaded_until.toString("yyyy-MM-dd HH:mm")));
+
+        OATS::OutputPanel* cued = nullptr;
+        if (m_outputA != nullptr && m_outputA->panel_status() == OATS::PanelStatus::CUED)
+            cued = m_outputA;
+        else if (m_outputB != nullptr && m_outputB->panel_status() == OATS::PanelStatus::CUED)
+            cued = m_outputB;
+
+        if (cued == nullptr) {
+            cue_item();
+            if (m_outputA != nullptr && m_outputA->panel_status() == OATS::PanelStatus::CUED)
+                cued = m_outputA;
+            else if (m_outputB != nullptr && m_outputB->panel_status() == OATS::PanelStatus::CUED)
+                cued = m_outputB;
+        }
+
+        if (cued != nullptr) {
+            play_audio(cued);
+        } else {
+            log_error(QString("DEAD_AIR_UNRESOLVED nothing could be cued; retry in %1 s").arg(DEAD_AIR_RETRY_SECS));
+            // Re-arm: try again after the retry interval
+            m_dead_air_alarmed = false;
+            m_dead_air_since = now + (DEAD_AIR_RETRY_SECS - DEAD_AIR_SECS) * 1000LL;
+        }
+    }
 }
 
 OATS::ScheduleItem* MainWindow::blank_item()

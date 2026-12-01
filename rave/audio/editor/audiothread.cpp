@@ -267,6 +267,18 @@ bool AudioThread::is_active() const
     return a == BASS_ACTIVE_PLAYING || a == BASS_ACTIVE_PAUSED || a == BASS_ACTIVE_STALLED;
 }
 
+float AudioThread::rms_level(float window) const
+{
+    if (!m_channel || BASS_ChannelIsActive(m_channel) != BASS_ACTIVE_PLAYING)
+        return -1.0f;
+
+    float level = 0.0f;
+    if (!BASS_ChannelGetLevelEx(m_channel, &level, window, BASS_LEVEL_MONO | BASS_LEVEL_RMS))
+        return -1.0f;
+
+    return level;
+}
+
 void AudioThread::set_volume(float volume)
 {
     m_volume = std::clamp(volume, 0.0f, 1.0f);

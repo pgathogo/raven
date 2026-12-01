@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QPointer>
+#include <QElapsedTimer>
 #include <atomic>
 #include <map>
 #include <memory>
@@ -58,6 +59,7 @@ namespace AUDIO
         void append_playlist(int, int, QString, QString);
         void clear_playlist();          // drop queued (not yet started) items
         void set_loop(bool loop);       // see AudioThread::set_loop
+        float rms_level(float window = 0.25f);   // see AudioThread::rms_level
         std::tuple<float, float> audio_levels();
 
         void set_audio_file(const AudioFile);
@@ -105,6 +107,10 @@ namespace AUDIO
         void sig_stop_play();
         void sig_play_item_index(int, int, int);
         void play_failed(QString);      // file could not be opened; player moved on
+        // One per file started: completed=true when it played to its natural end,
+        // false when it was stopped/cut. played_ms is -1 when the file failed to open.
+        // schedule_id is the playlist item's id (-1 for play_audio(QString)).
+        void item_result(int schedule_id, QString file, qint64 played_ms, bool completed);
 
         void player_timer_tick();
         void playback_state_changed(PlaybackState);
@@ -121,14 +127,20 @@ namespace AUDIO
         void init_connections();
         void set_state(PlaybackState state);
         bool start_file(const QString& audio_file);
+        void finish_file(bool completed);
 
         std::unique_ptr<AudioThread> m_audio_thread;
         AudioFile m_audio_file;
         std::map<OutputChannel, QString> m_output_channel;
         std::vector<PlayList> m_playlist;
         static OutputChannel current_output_channel;
-        static int play_list_index;
-        static int play_counter;
+        // Per player (they were static, i.e. shared by every AudioPlayer, which breaks
+        // as soon as OATS runs one player per output)
+        int play_list_index = 0;
+        int play_counter = 0;
+        int m_current_schedule_id = -1;
+        bool m_file_active = false;
+        QElapsedTimer m_file_clock;
         QString m_played_audio;
         double m_current_position = 0.0;
         PlaybackState m_playback_state = PlaybackState::StoppedState;

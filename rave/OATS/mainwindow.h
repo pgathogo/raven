@@ -173,6 +173,15 @@ public:
     constexpr static int FORCED_CHECK_SECS = 5;     // min gap between forced refills (no next item)
     constexpr static int LATE_CUE_WARN_SECS = 120;  // log CUE_LATE when an item is this late
 
+    // Silence (dead-air) monitor, review P0-12 layer 1
+    static constexpr float SILENCE_LEVEL = 0.00316f;  // RMS 0..1, about -50 dBFS
+    constexpr static int SILENCE_SECS = 8;          // quiet this long on a playing output = dead air
+    constexpr static int SILENCE_GRACE_MS = 2000;   // not checked in the first ms after a start
+    constexpr static int SILENCE_POLL_MS = 250;
+    constexpr static int DEAD_AIR_SECS = 8;         // nothing playing (and not stopped by the operator)
+    constexpr static int DEAD_AIR_RETRY_SECS = 60;  // retry interval when nothing could be cued
+    constexpr static int SPOT_TOLERANCE_MS = 500;   // a spot cut within this of its end counts as played
+
     constexpr static int YIELD_FADE_DELAY = 3000;
     constexpr static int YIELD_FADE_OUT = 7000;
 
@@ -257,6 +266,16 @@ public:
     int head_index();
     void refresh_indices();
     void unbind_from_grid(const OATS::ScheduleItem*);
+    void setup_output_player(std::shared_ptr<AUDIO::AudioPlayer>&, const QString& output);
+    AUDIO::AudioPlayer* player_for(OATS::OutputPanel*);
+    void hand_over(OATS::OutputPanel* from);
+    void on_player_end(const QString& output);
+    void on_item_result(const QString& output, int schedule_id, const QString& file,
+                        qint64 played_ms, bool completed);
+    OATS::ScheduleItem* find_next_playable(OATS::ScheduleItem*);
+    bool verify_playable(OATS::ScheduleItem*);
+    void skip_to_next(OATS::OutputPanel*, const QString& reason);
+    void check_silence();
     void fetch_commercials_bydate(QDate);
     void remove_empty_commercial_breaks();
     void build_hour_headers(QDate, int);
@@ -464,7 +483,8 @@ private:
 
     std::shared_ptr<QMutex> m_queue_mutex;
 
-    std::shared_ptr<AUDIO::AudioPlayer> m_audio_player;
+    std::shared_ptr<AUDIO::AudioPlayer> m_audio_player;     // output A
+    std::shared_ptr<AUDIO::AudioPlayer> m_audio_player_b;   // output B (one stream per output)
 
     std::unique_ptr<AUDIO::AudioPlayer> m_jingle_player;
     std::unique_ptr<OATS::ScheduleItem> m_current_jingle_item;
@@ -498,6 +518,14 @@ private:
     QDateTime m_loaded_from;        // start of the loaded window (hour aligned)
     QDateTime m_loaded_until;       // end of the loaded window, exclusive (hour aligned)
     QDateTime m_last_horizon_check;
+
+    // Silence monitor state
+    struct SilenceWatch { long long quiet_since{-1}; bool alarmed{false}; };
+    std::map<QString, SilenceWatch> m_silence;
+    std::unique_ptr<QTimer> m_silence_timer;
+    long long m_dead_air_since{-1};
+    bool m_dead_air_alarmed{false};
+    bool m_operator_stopped{true};   // true until the first play, and after a STOP
 
 };
 
