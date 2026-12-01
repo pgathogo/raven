@@ -1,0 +1,18 @@
+Windows Registry Editor Version 5.00
+
+; Template of the registry settings OATS reads (64-bit registry view).
+; Replace every <...> placeholder, then double-click this file (as an administrator) to import it.
+; The installer's "OATS settings" page writes the same values.
+
+; Login used for the cluster server and the station database, and the station to play out
+[HKEY_LOCAL_MACHINE\SOFTWARE\Baryonic\Raven\OATS]
+"username"="<username>"
+"password"="<password>"
+"station_code"="<station code>"
+
+; Cluster server (PostgreSQL) that OATS authenticates against.
+; clusterport is a DWORD in hex: 5432 = 00001538
+[HKEY_LOCAL_MACHINE\SOFTWARE\Baryonic\Raven\Database]
+"clusterserver"="<cluster server host or IP>"
+"clusterport"=dword:00001538
+"clusterdb"="<cluster database name>"
