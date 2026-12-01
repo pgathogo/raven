@@ -17,6 +17,9 @@
 #include <QTextStream>
 
 #ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <dbghelp.h>
 #pragma comment(lib, "dbghelp.lib")
@@ -145,7 +148,7 @@ namespace OATS
             QString st = station.trimmed();
             st.replace(QRegularExpression("[^A-Za-z0-9_-]"), "_");
             g_station = st.isEmpty() ? QString("station") : st;
-            g_keep_days = std::max(1, keep_days);
+            g_keep_days = (std::max)(1, keep_days);
             g_debug = debug_enabled;
             QDir().mkpath(g_dir);
             g_log_date = QDate();
