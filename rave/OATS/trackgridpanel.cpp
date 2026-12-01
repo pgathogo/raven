@@ -82,6 +82,9 @@ namespace OATS{
     void TrackGridPanel::contextMenuEvent(QContextMenuEvent* event)
     {
 
+        if (m_schedule_item == nullptr)
+            return;
+
         setStyleSheet("background-color: #3c79af");
 
         QMenu menu;
@@ -110,11 +113,14 @@ namespace OATS{
         }
 
         // Disable menu based on status of previous or next schedule items
-        if (m_schedule_item->next_item()->item_status() == OATS::ItemStatus::PLAYING) {
+        // (headers and breaks are never linked, so next/prev can be null)
+        if (m_schedule_item->next_item() != nullptr &&
+            m_schedule_item->next_item()->item_status() == OATS::ItemStatus::PLAYING) {
             m_act_move_down->setEnabled(false);
         }
 
-        if (m_schedule_item->prev_item()->item_status() == OATS::ItemStatus::PLAYING) {
+        if (m_schedule_item->prev_item() != nullptr &&
+            m_schedule_item->prev_item()->item_status() == OATS::ItemStatus::PLAYING) {
             m_act_move_up->setEnabled(false);
         }
 

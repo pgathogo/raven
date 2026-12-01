@@ -76,6 +76,10 @@ QDebug operator<<(QDebug qd, ScheduleItem& si)
         //Audio m_audio;
         m_audio = other.m_audio;
 
+        m_break_time = other.m_break_time;
+        m_db_update_status = other.m_db_update_status;
+        m_player_mode = other.m_player_mode;
+
         m_prev_item = other.m_prev_item;
         m_next_item = other.m_next_item;
 
@@ -224,6 +228,51 @@ QDebug operator<<(QDebug qd, ScheduleItem& si)
             return ScheduleType::NEWS_BITE;
 
         return ScheduleType::SONG;
+    }
+
+    std::string ScheduleItem::schedule_type_to_db() const
+    {
+        switch(m_schedule_type){
+        case ScheduleType::SONG:        return "SONG";
+        case ScheduleType::COMM_AUDIO:  return "COMM-AUDIO";
+        case ScheduleType::COMM:        return "COMM-BREAK";
+        case ScheduleType::JINGLE:      return "JINGLE";
+        case ScheduleType::DROP:        return "DROP";
+        case ScheduleType::HOUR_HEADER: return "HOUR_HEADER";
+        case ScheduleType::NEWS_BITE:   return "NBITE";
+        }
+        return "SONG";
+    }
+
+    int ScheduleItem::transition_to_db(TransitionType tt)
+    {
+        switch(tt){
+        case TransitionType::NONE:    return 0;
+        case TransitionType::MIX:     return 1;
+        case TransitionType::CUT:     return 2;
+        case TransitionType::BACK:    return 3;
+        case TransitionType::CENTER:  return 4;
+        case TransitionType::EARLY:   return 5;
+        case TransitionType::SYNCHRO: return 6;
+        case TransitionType::STOP:    return 7;
+        case TransitionType::SKIP:    return 0;   // OATS-only state, not a DB transition
+        }
+        return 0;
+    }
+
+    TransitionType ScheduleItem::transition_from_db(int code, TransitionType fallback)
+    {
+        switch(code){
+        case 0: return TransitionType::NONE;
+        case 1: return TransitionType::MIX;
+        case 2: return TransitionType::CUT;
+        case 3: return TransitionType::BACK;
+        case 4: return TransitionType::CENTER;
+        case 5: return TransitionType::EARLY;
+        case 6: return TransitionType::SYNCHRO;
+        case 7: return TransitionType::STOP;
+        default: return fallback;
+        }
     }
 
     QString ScheduleItem::schedule_type_to_str(ScheduleType s_type)

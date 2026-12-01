@@ -107,7 +107,7 @@ struct CommBreak{
     int schedule_id{-1};
     int spot_id{-1};
     int book_hour{-1};
-    int duration;
+    int duration{0};
     int audio_id{-1};
     int played_audio_id{-1};
     QString comm_title;
@@ -374,13 +374,17 @@ private:
     void go_current();
     bool update_audio_play_count(int);
 
+    OATS::ScheduleItem* blank_item();
+    void relink_item(int index);
+    bool is_referenced(const OATS::ScheduleItem*) const;
+
 
     Ui::MainWindow *ui;
 
    // std::unique_ptr<TimeAnalyzerWidget> m_taw;
     std::unique_ptr<OATS::TimeAnalyzerTextWidget> m_tta_widget;
-    MusicStatsPanel* m_stats;
-    NowPlayingPanel* m_now_play_widget;
+    MusicStatsPanel* m_stats{nullptr};
+    NowPlayingPanel* m_now_play_widget{nullptr};
 
     std::unique_ptr<OATS::DateTimeWidget> m_dtw;
     std::unique_ptr<OATS::PlayListControlWidget> m_pcw;
@@ -398,9 +402,9 @@ private:
     CurrentPlayItem m_current_playing_item;
     CurrentCuedItem m_current_cued_item;
 
-    OATS::OutputPanel* m_outputA;
-    OATS::OutputPanel* m_outputB;
-    OATS::OutputPanel* m_outputC;
+    OATS::OutputPanel* m_outputA{nullptr};
+    OATS::OutputPanel* m_outputB{nullptr};
+    OATS::OutputPanel* m_outputC{nullptr};
 
     std::vector<std::unique_ptr<OATS::OutputPanel>> m_output_panels;
 
@@ -426,7 +430,7 @@ private:
     static int s_sched_ref;
     static std::string s_channel;
 
-    ControlPage m_control_page;
+    ControlPage m_control_page{ControlPage::Home};
 
     AUDIO::AudioTool m_audio_tool;
 
@@ -452,8 +456,8 @@ private:
     std::shared_ptr<QMutex> m_updatedb_mutex;
     std::unique_ptr<QTimer> m_comm_playtime_db_update;
 
-    int m_schedule_top_index;
-    int m_scrollbar_current_value;
+    int m_schedule_top_index{0};
+    int m_scrollbar_current_value{0};
 
     std::unique_ptr<QButtonGroup> m_control_buttons_group;
 
@@ -461,9 +465,15 @@ private:
 
     OATS::PlayerMode m_player_mode { OATS::PlayerMode::Stop};
 
-    int m_current_hour;
+    int m_current_hour{0};
 
     bool m_keep_current{false};
+
+    // Owned stand-ins so raw pointers never refer to freed or uninitialised items:
+    // m_idle_item  - "nothing playing yet" current item (was a leaked `new` per load)
+    // m_blank_item - bound to grid rows when the playlist has fewer rows than the grid
+    std::unique_ptr<OATS::ScheduleItem> m_idle_item;
+    std::unique_ptr<OATS::ScheduleItem> m_blank_item;
 
 };
 

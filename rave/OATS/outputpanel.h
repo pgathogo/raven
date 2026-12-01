@@ -166,8 +166,7 @@ namespace OATS{
 
         std::unique_ptr<QVBoxLayout> m_main_panel;
 
-        // TODO: This needs to be initialized !!
-        OATS::ScheduleItem* m_schedule_item;
+        OATS::ScheduleItem* m_schedule_item{nullptr};
 
         PanelStatus m_status;
         QTime m_play_start_time;

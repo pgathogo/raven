@@ -54,7 +54,7 @@ namespace OATS{
     void TimeGridPanel::contextMenuEvent(QContextMenuEvent* event)
     {
         QMenu menu(this);
-        auto act_time = new QAction("Time Menu");
+        auto act_time = new QAction("Time Menu", &menu);   // owned by the menu (was leaked)
         connect(act_time, &QAction::triggered, this, &TimeGridPanel::time_menu);
         menu.addAction(act_time);
         menu.exec(event->globalPos());

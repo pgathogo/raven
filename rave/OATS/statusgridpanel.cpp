@@ -128,22 +128,26 @@ namespace OATS{
 
     void StatusGridPanel::contextMenuEvent(QContextMenuEvent* event)
     {
+        if (m_schedule_item == nullptr)
+            return;
+
         QMenu menu;
 
-        m_act_play = new QAction("Play");
+        // Actions are parented to the menu so they are freed with it (were leaked per right-click)
+        m_act_play = new QAction("Play", &menu);
         connect(m_act_play, &QAction::triggered, this, &StatusGridPanel::play_audio);
 
         if (m_schedule_item->item_status() != OATS::ItemStatus::CUED)
             m_act_play->setEnabled(false);
 
         // Stop action
-       m_act_stop = new QAction("Stop");
+       m_act_stop = new QAction("Stop", &menu);
        connect(m_act_stop, &QAction::triggered, this, &StatusGridPanel::stop_audio);
        if (m_schedule_item->item_status() != OATS::ItemStatus::PLAYING)
            m_act_stop->setEnabled(false);
 
        // Fade action
-       m_act_fade = new QAction("Fade");
+       m_act_fade = new QAction("Fade", &menu);
        connect(m_act_fade, &QAction::triggered, this, &StatusGridPanel::fade_audio);
        if (m_schedule_item->item_status() != OATS::ItemStatus::PLAYING)
            m_act_fade->setEnabled(false);

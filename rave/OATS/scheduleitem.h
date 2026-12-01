@@ -80,6 +80,16 @@ namespace OATS{
         QString schedule_type_to_str(ScheduleType);
         QString schedule_type_to_str();
 
+        // Value stored in rave_schedule.schedule_item_type (Django SCHEDULE_TYPE).
+        // Must round-trip with str_to_schedule_type().
+        std::string schedule_type_to_db() const;
+
+        // rave_schedule.auto_transition uses the Django TRANSITION codes:
+        // 0 None, 1 Mix, 2 Cut, 3 Back, 4 Center, 5 Early, 6 Synchro, 7 Stop.
+        // These differ from the TransitionType enum values, so always convert.
+        static int transition_to_db(TransitionType);
+        static TransitionType transition_from_db(int code, TransitionType fallback);
+
         void update_player_mode(PlayerMode);
         PlayerMode player_mode();
 
@@ -97,15 +107,15 @@ namespace OATS{
         }
 
     private:
-        int m_id;
-        int m_schedule_ref;
-        int m_index;
-        ItemStatus m_item_status;
+        int m_id{0};
+        int m_schedule_ref{-1};
+        int m_index{-1};
+        ItemStatus m_item_status{ItemStatus::WAITING};
         std::string m_play_channel;
-        ScheduleType m_schedule_type;
-        TransitionType m_transition_type;
-        int m_hour;
-        int m_booked_spots;
+        ScheduleType m_schedule_type{ScheduleType::SONG};
+        TransitionType m_transition_type{TransitionType::MIX};
+        int m_hour{0};
+        int m_booked_spots{0};
 
         // **
         QDate m_schedule_date;
@@ -117,15 +127,15 @@ namespace OATS{
         QTime m_schedule_time;    // Time from the scheduler - Sedric
         QTime m_break_time;       // Break time from traffik
         QTime m_play_start_time;  // Actual time the item was played
-        int m_current_time;       // Computed time in millisecs
+        int m_current_time{0};    // Computed time in millisecs
         std::shared_ptr<AUDIO::Audio> m_audio;
 
         // **
-        DBUpdateStatus m_db_update_status;
-        PlayerMode m_player_mode;
+        DBUpdateStatus m_db_update_status{DBUpdateStatus::None};
+        PlayerMode m_player_mode{PlayerMode::Stop};
 
-        ScheduleItem* m_prev_item;
-        ScheduleItem* m_next_item;
+        ScheduleItem* m_prev_item{nullptr};
+        ScheduleItem* m_next_item{nullptr};
     };
 
 }
