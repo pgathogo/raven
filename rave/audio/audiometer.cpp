@@ -169,10 +169,26 @@ AudioMeter::AudioMeter(std::shared_ptr<AudioPlayer> audio_player, QWidget *paren
 
     }
 
+    // Follow another player (OATS: the output that just went on air). The start/stop
+    // signals must come from that player too: before, only the first player's were
+    // connected, so the meter never started for output B (and A's stop froze it).
     void AudioMeter::set_player(std::shared_ptr<AudioPlayer> audio_player)
     {
-        if (audio_player != nullptr)
-            m_audio_player = std::move(audio_player);
+        if (audio_player == nullptr || audio_player == m_audio_player)
+            return;
+
+        if (m_audio_player != nullptr)
+            disconnect(m_audio_player.get(), nullptr, this, nullptr);
+
+        m_audio_player = std::move(audio_player);
+
+        connect(m_audio_player.get(), &AudioPlayer::sig_start_play, this, &AudioMeter::start_meter);
+        connect(m_audio_player.get(), &AudioPlayer::sig_stop_play, this, &AudioMeter::stop_meter);
+
+        if (m_audio_player->playback_state() == AudioPlayer::PlaybackState::PlayingState)
+            start_meter();
+        else
+            stop_meter();
     }
 
     void AudioMeter::set_tick_color(const QColor color)
