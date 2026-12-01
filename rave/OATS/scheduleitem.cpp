@@ -42,6 +42,16 @@ QDebug operator<<(QDebug qd, ScheduleItem& si)
     {
     }
 
+    QDateTime ScheduleItem::planned_start() const
+    {
+        return m_planned_start;
+    }
+
+    void ScheduleItem::set_planned_start(QDateTime dt)
+    {
+        m_planned_start = dt;
+    }
+
     ScheduleItem::~ScheduleItem()
     {
         m_audio.reset();
@@ -77,6 +87,7 @@ QDebug operator<<(QDebug qd, ScheduleItem& si)
         m_audio = other.m_audio;
 
         m_break_time = other.m_break_time;
+        m_planned_start = other.m_planned_start;
         m_db_update_status = other.m_db_update_status;
         m_player_mode = other.m_player_mode;
 

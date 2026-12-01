@@ -3,6 +3,7 @@
 #include <string>
 
 #include <QTime>
+#include <QDateTime>
 
 #include "subjectobserver.h"
 #include "../../../audio/audio.h"
@@ -43,6 +44,10 @@ namespace OATS{
         QTime schedule_time();
         QTime break_time();
         QTime play_start_time();
+        // Planned start with its date (schedule_date + schedule_time from the scheduler).
+        // Use this for ordering and late/early checks: a QTime alone wraps at midnight.
+        QDateTime planned_start() const;
+        void set_planned_start(QDateTime);
         int current_time();
         std::shared_ptr<AUDIO::Audio> audio();
 
@@ -127,6 +132,7 @@ namespace OATS{
         QTime m_schedule_time;    // Time from the scheduler - Sedric
         QTime m_break_time;       // Break time from traffik
         QTime m_play_start_time;  // Actual time the item was played
+        QDateTime m_planned_start; // Planned start, with date (never recomputed)
         int m_current_time{0};    // Computed time in millisecs
         std::shared_ptr<AUDIO::Audio> m_audio;
 

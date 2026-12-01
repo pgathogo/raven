@@ -65,7 +65,8 @@ namespace OATS{
             m_item_status->setText("");
             m_output_name->setText("");
 
-            if (schedule_item->hour() == QTime::currentTime().hour()) {
+            if (schedule_item->hour() == QTime::currentTime().hour() &&
+                schedule_item->schedule_date() == QDate::currentDate()) {
 
                 setStyleSheet( R"(QFrame#StatusPanel{
                       border: 1px solid #ff4d4d;

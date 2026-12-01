@@ -124,8 +124,10 @@ namespace OATS{
             m_act_move_up->setEnabled(false);
         }
 
-        int current_hour = QTime::currentTime().hour();
-        if (m_schedule_item->hour() <= current_hour){
+        // Compare date and hour: tomorrow's early hours must stay reloadable
+        const QDateTime item_hour(m_schedule_item->schedule_date(), QTime(std::clamp(m_schedule_item->hour(), 0, 23), 0));
+        const QDateTime now_hour(QDate::currentDate(), QTime(QTime::currentTime().hour(), 0));
+        if (!m_schedule_item->schedule_date().isValid() || item_hour <= now_hour){
             m_act_reload_schedule->setEnabled(false);
         }
 
@@ -231,7 +233,8 @@ namespace OATS{
             m_artist_label->setText("");
             m_duration_label->setText("");
 
-            if (schedule_item->hour() == QTime::currentTime().hour()) {
+            if (schedule_item->hour() == QTime::currentTime().hour() &&
+                schedule_item->schedule_date() == QDate::currentDate()) {
 
                 setStyleSheet( R"(QFrame#TrackPanel{
                       border: 1px solid #ff4d4d;

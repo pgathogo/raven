@@ -9,6 +9,7 @@
 #include <iostream>
 #include <sstream>
 #include <format>
+#include <set>
 
 #include <QVBoxLayout>
 #include <QPushButton>
@@ -140,7 +141,8 @@ MainWindow::MainWindow(QWidget *parent)
 
     QDateTime prev_dtime = QDateTime::currentDateTime().addSecs(-3600);
 
-    load_schedule(QDate::currentDate(), prev_dtime.time().hour());
+    // Use the date of the previous hour too: started at 00:30 this is yesterday 23:00
+    load_schedule(prev_dtime.date(), prev_dtime.time().hour());
 
     log_info("Set up playout widgets...");
 
@@ -650,7 +652,7 @@ void MainWindow::compute_schedule_time()
     m_current_playing_item.item->set_current_time(time_counter);
     m_current_playing_item.item->notify();
 
-    for (int i=m_current_playing_item.schedule_index+1; i < static_cast<int>(m_schedule_items.size())-1; ++i){
+    for (int i=m_current_playing_item.schedule_index+1; i < static_cast<int>(m_schedule_items.size()); ++i){
         auto si = schedule_item(i);
         if (si == nullptr || si->audio() == nullptr)
             continue;
@@ -810,17 +812,50 @@ void MainWindow::fill_schedule_headers(QDate date)
     }
 }
 
+namespace {
+    // (date_col, hour_col) in [from, to). from and to must be hour aligned.
+    std::string window_filter(const std::string& date_col, const std::string& hour_col,
+                              const QDateTime& from, const QDateTime& to)
+    {
+        return std::format(" ({0}, {1}) >= (DATE '{2}', {3}) AND ({0}, {1}) < (DATE '{4}', {5}) ",
+                           date_col, hour_col,
+                           from.date().toString("yyyy-MM-dd").toStdString(), from.time().hour(),
+                           to.date().toString("yyyy-MM-dd").toStdString(), to.time().hour());
+    }
+
+    QDateTime hour_key(const QDate& d, int hour)
+    {
+        return QDateTime(d, QTime(std::clamp(hour, 0, 23), 0, 0));
+    }
+
+    QString dt_str(const QDateTime& dt)
+    {
+        return dt.toString("yyyy-MM-dd HH:mm:ss");
+    }
+}
+
+// Start-up and manual reload entry point: loads INITIAL_LOAD_HOURS from (date, hr).
 void MainWindow::fetch_data_from_db(QDate date, int hr)
 {
-    QString fetch_data = QString("Featching data from DB Date: %1, Hour: %2")
-                   .arg(date.toString("dd/MM/yyyy"))
-                   .arg(QString::number(hr));
+    const QDateTime from = hour_key(date, hr);
+    load_window(from, from.addSecs(INITIAL_LOAD_HOURS * 3600));
+}
 
-    log_info(fetch_data);
+// Loads every schedule row with (schedule_date, schedule_hour) in [from, to), in broadcast
+// order, and appends the rows after the last loaded item. One header is created for each
+// (date, hour) that has rows. Times are taken from the scheduler as they are; nothing is
+// accumulated or re-sorted.
+// Returns the number of items added, or -1 on a DB error (the window is then not marked as
+// loaded, so it is retried).
+int MainWindow::load_window(const QDateTime& from, const QDateTime& to)
+{
+    if (!from.isValid() || !to.isValid() || from >= to)
+        return 0;
 
-    build_hour_headers(date, hr);
+    log_info(QString("SCHEDULE_LOAD from=%1 to=%2").arg(dt_str(from)).arg(dt_str(to)));
 
-    fetch_commercials_bydate(date);
+    if (!fetch_commercials_window(from, to))
+        return -1;
 
     std::stringstream sql;
 
@@ -831,147 +866,380 @@ void MainWindow::fetch_data_from_db(QDate date, int hr)
         << " b.audio_type, c.id AS artist_id, c.fullname, a.play_status "
         << " FROM rave_schedule a  "
         << " left outer join rave_audio b on a.audio_id = b.id "
-        << " left outer join rave_artist c on b.artist_id = c.id ";
-
-    QDate next_date = date.addDays(1);
-
-    std::string first_date =  date.toString("yyyy/MM/dd").toStdString();
-    std::string second_date = next_date.toString("yyyy/MM/dd").toStdString();
-
-    std::string where_filter = std::format(" WHERE a.schedule_date BETWEEN '{}' AND '{}'", first_date, second_date );
-
-    std::string time_filter = std::format(" AND a.schedule_hour >= {} ", std::to_string(hr));
-    std::string order_by = " ORDER BY a.schedule_date, a.schedule_hour, a.schedule_time, a.id ";
-    //std::string where_filter = std::format(" WHERE a.schedule_date = '{}'", date.toString("yyyy/MM/dd").toStdString());
-
-    sql << where_filter <<  order_by;
+        << " left outer join rave_artist c on b.artist_id = c.id "
+        << " WHERE " << window_filter("a.schedule_date", "a.schedule_hour", from, to)
+        << " ORDER BY a.schedule_date, a.schedule_hour, a.schedule_time, a.id ";
 
     EntityDataModel edm;
     try {
         edm.readRaw(sql.str());
     } catch (DatabaseException& de) {
-        log_error(QString("DB_ERROR fetch_data_from_db: %1").arg(stoq(de.errorMessage())));
-        return;
+        log_error(QString("DB_ERROR load_window from=%1 to=%2 error=\"%3\"")
+                      .arg(dt_str(from)).arg(dt_str(to)).arg(stoq(de.errorMessage())));
+        return -1;
     }
 
     auto provider = edm.getDBManager()->provider();
 
-    QString sched_str = QString("Schedule records: %1").arg(QString::number(provider->cacheSize()));
-    log_info(sched_str);
+    const int rows = static_cast<int>(provider->cacheSize());
+    int cancelled = 0, empty_breaks = 0, restored_played = 0, bad_rows = 0, headers = 0;
+
+    std::vector<std::unique_ptr<OATS::ScheduleItem>> new_items;
+    QDateTime current_key;
+
+    if (rows > 0)
+    {
+        provider->cache()->first();
+
+        do {
+            const std::string play_status = row_value(provider, "play_status");
+
+            if (play_status == "CANCELLED") {
+                ++cancelled;
+                log_info(QString("SCHEDULE_SKIP_CANCELLED sched_id=%1").arg(stoq(row_value(provider, "id"))));
+                provider->cache()->next();
+                continue;
+            }
+
+            auto sched_item = std::make_unique<OATS::ScheduleItem>();
+            set_schedule_fields(provider, sched_item.get());
+            provider->cache()->next();
+
+            if (!sched_item->schedule_date().isValid() || !sched_item->schedule_time().isValid()) {
+                ++bad_rows;
+                log_error(QString("SCHEDULE_BAD_ROW sched_id=%1 (no valid date/time, not loaded)").arg(sched_item->id()));
+                continue;
+            }
+
+            sched_item->set_planned_start(QDateTime(sched_item->schedule_date(), sched_item->schedule_time()));
+
+            // Played before a restart: show it, but never cue it again
+            if (play_status == "PLAYED") {
+                sched_item->set_item_status(OATS::ItemStatus::PLAYED);
+                sched_item->set_db_update_status(OATS::DBUpdateStatus::Done);
+                ++restored_played;
+            }
+
+            if (sched_item->schedule_type() == OATS::ScheduleType::COMM)
+            {
+                const int comm_duration = get_comm_duration(sched_item->id());
+
+                if (comm_duration <= 0) {
+                    ++empty_breaks;
+                    log_info(QString("BREAK_EMPTY sched_id=%1 planned=%2 (not loaded)")
+                                 .arg(sched_item->id()).arg(dt_str(sched_item->planned_start())));
+                    continue;
+                }
+
+                const auto spots = m_comm_breaks[sched_item->id()].size();
+
+                sched_item->set_current_time(comm_duration);
+                sched_item->audio()->set_duration(comm_duration);
+                sched_item->audio()->set_title(
+                    sched_item->schedule_time().toString("HH:mm").toStdString() +
+                    " Commercial Break (" + std::to_string(spots) + " items)");
+                sched_item->set_transition_type(OATS::TransitionType::CUT);
+            }
+
+            // One header per (date, hour) that has items
+            const QDateTime key = hour_key(sched_item->schedule_date(), sched_item->hour());
+            if (key != current_key) {
+                auto header = std::make_unique<OATS::ScheduleItem>();
+                set_header_item(header.get(), sched_item->hour(), sched_item->schedule_date());
+                header->set_planned_start(key);
+                header->set_schedule_time(key.time());
+                new_items.push_back(std::move(header));
+                current_key = key;
+                ++headers;
+            }
+
+            new_items.push_back(std::move(sched_item));
+
+        } while (!provider->cache()->isLast());
+    }
+
+    const int added = static_cast<int>(new_items.size());
+
+    if (added > 0)
+    {
+        // Append at the end of broadcast order, which is just before the head in the
+        // (possibly rotated) vector.
+        const int head = head_index();
+        const int insert_pos = (head < 0) ? static_cast<int>(m_schedule_items.size()) : head;
+        const int first_ref = new_items.front()->schedule_ref();
+
+        m_schedule_items.insert(m_schedule_items.begin() + insert_pos,
+                                std::make_move_iterator(new_items.begin()),
+                                std::make_move_iterator(new_items.end()));
+
+        if (head < 0)
+            m_head_ref = first_ref;
+
+        for (int i = insert_pos - 1; i <= insert_pos + added; ++i)
+            relink_item(i);
+
+        refresh_indices();
+
+        // The grid shows the first rows of the vector; refresh it if they changed
+        if (insert_pos < MAX_GRID_ITEMS)
+            display_schedule();
+    }
+
+    if (!m_loaded_from.isValid() || from < m_loaded_from)
+        m_loaded_from = from;
+    if (!m_loaded_until.isValid() || to > m_loaded_until)
+        m_loaded_until = to;
+
+    const QString summary = QString("SCHEDULE_LOADED from=%1 to=%2 rows=%3 items=%4 headers=%5 "
+                                    "empty_breaks=%6 cancelled=%7 already_played=%8 bad_rows=%9")
+                                .arg(dt_str(from)).arg(dt_str(to)).arg(rows).arg(added - headers)
+                                .arg(headers).arg(empty_breaks).arg(cancelled).arg(restored_played).arg(bad_rows);
+    if (added == 0)
+        log_error("SCHEDULE_WINDOW_EMPTY " + summary);
+    else
+        log_info(summary);
+
+    return added;
+}
+
+// Loads the bookings for every break in [from, to). Returns false on a DB error.
+bool MainWindow::fetch_commercials_window(const QDateTime& from, const QDateTime& to)
+{
+    std::stringstream sql;
+
+    sql << " select a.id, a.schedule_id, a.spot_id,  a.booking_status, "
+           " a.book_date, a.book_hour, a.book_time, b.audio_id, "
+           " d.title, d.duration, d.file_extension, d.filepath "
+           " From rave_orderbooking a "
+           " left outer join rave_spot b on b.id = a.spot_id "
+           " left outer join rave_audio d on d.id = b.audio_id "
+           " left outer join rave_schedule e on a.schedule_id = e.id "
+        << " WHERE " << window_filter("e.schedule_date", "e.schedule_hour", from, to)
+        << " AND b.audio_id IS NOT NULL "
+           " AND COALESCE(a.booking_status, 'READY') NOT IN ('CANCELLED', 'PLAYED') "
+           " AND a.void_reason_id IS NULL "
+           " ORDER BY a.book_date, a.book_time, a.book_seq, a.id ";
+
+    EntityDataModel edm;
+    try {
+        edm.readRaw(sql.str());
+    } catch (DatabaseException& de) {
+        log_error(QString("DB_ERROR fetch_commercials_window from=%1 to=%2 error=\"%3\"")
+                      .arg(dt_str(from)).arg(dt_str(to)).arg(stoq(de.errorMessage())));
+        return false;
+    }
+
+    auto provider = edm.getDBManager()->provider();
+
+    log_info(QString("COMM_LOADED from=%1 to=%2 bookings=%3")
+                 .arg(dt_str(from)).arg(dt_str(to)).arg(provider->cacheSize()));
 
     if (provider->cacheSize() == 0)
-        return;
+        return true;
 
-    int item_duration = 0;
-    int total_duration = 0;
-
-    bool hour_top_item_picked = false;
-    int current_hour = QTime::currentTime().hour();
-
-    int hour_count = 1;
-    QStringList hours;
+    // A break reloaded in this window replaces what was held for it before (no duplicates)
+    std::set<int> seen;
 
     provider->cache()->first();
 
-    do{
+    do {
+        CommBreak cb;
 
-        if (row_value(provider, "play_status") == "CANCELLED") {
-            log_info(QString("SCHEDULE_SKIP_CANCELLED sched_id=%1").arg(stoq(row_value(provider, "id"))));
-            provider->cache()->next();
-            continue;
+        cb.booking_id = str_to_int(row_value(provider, "id"));
+        cb.schedule_id = str_to_int(row_value(provider, "schedule_id"));
+        cb.spot_id = str_to_int(row_value(provider, "spot_id"));
+        cb.booking_status = stoq(row_value(provider, "booking_status"));
+        cb.book_hour = str_to_int(row_value(provider, "book_hour"));
+        cb.book_time = QTime::fromString(stoq(row_value(provider, "book_time")), "hh:mm:ss");
+        const std::string audio_id = row_value(provider, "audio_id");
+        cb.audio_id = audio_id.empty() ? -1 : str_to_int(audio_id);
+        cb.comm_title = stoq(row_value(provider, "title"));
+        cb.duration = str_to_int(row_value(provider, "duration"));
+        cb.file_extension = stoq(row_value(provider, "file_extension"));
+
+        if (cb.audio_id > -1) {
+            auto cached_audio_path = m_audio_cache_manager->get_cached_audio_path(cb.audio_id);
+            cb.filepath = (!cached_audio_path.empty()) ? stoq(cached_audio_path)
+                                                       : stoq(row_value(provider, "filepath"));
         }
 
-        auto sched_item = std::make_unique<OATS::ScheduleItem>();
+        cb.db_persisted = false;
+        cb.break_played = false;
+        cb.base_filename = QString::fromStdString(m_audio_tool.make_audio_filename(cb.audio_id));
 
-        set_schedule_fields(provider, sched_item.get());
+        if (seen.insert(cb.schedule_id).second)
+            m_comm_breaks[cb.schedule_id].clear();
 
-        QString sched_date = sched_item->schedule_date().toString("dd-MM-yyyy");
-        QString sched_time = sched_item->schedule_time().toString("hh:mm");
-        QString sched_hour = QString::number(sched_item->hour());
-
-        // NOTE: the current item used to be picked here from sched_item.get(), but an
-        // empty commercial break is destroyed at the end of this iteration, which left
-        // m_current_playing_item.item dangling. set_current_play_item() sets it instead.
-
-        if (sched_item->schedule_type() == OATS::ScheduleType::COMM)
-        {
-            auto comm_duration = get_comm_duration(sched_item->id());
-
-            // Don't show empty commercial breaks
-            if (comm_duration <= 0) {
-                log_info(QString("BREAK_EMPTY sched_id=%1 date=%2 time=%3 (not loaded)")
-                             .arg(sched_item->id())
-                             .arg(sched_item->schedule_date().toString("yyyy-MM-dd"))
-                             .arg(sched_item->schedule_time().toString("HH:mm:ss")));
-            }
-
-            if (comm_duration > 0)
-            {
-                QTime item_time = sched_item->schedule_time().addMSecs(comm_duration);
-                sched_item->set_current_time(comm_duration);
-                //sched_item->set_schedule_time(item_time);
-
-                sched_item->audio()->set_duration(comm_duration);
-                sched_item->audio()->set_title(
-                    sched_item->schedule_time().toString("HH:mm").toStdString()+
-                       " Commercial Break ("+std::to_string(sched_item->booked_spots())+" items)");
-
-                sched_item->set_transition_type(OATS::TransitionType::CUT);
-
-                item_duration += comm_duration;
-
-
-                m_schedule_items.push_back(std::move(sched_item));
-            }
-        }else{
-                item_duration = item_duration + sched_item->audio()->playable_duration();
-
-                               // (sched_item->audio()->duration()->value() -
-                               //  sched_item->audio()->end_marker()->value());
-
-                total_duration = (item_duration == 0) ?  0 : sched_item->current_time()+item_duration;
-
-                QTime item_time = sched_item->schedule_time().addMSecs(total_duration);
-                sched_item->set_current_time(total_duration);
-                sched_item->set_schedule_time(item_time);
-
-                if (m_schedule_items.size()-1 <= 0) {
-                    // If no items before this item - previous item is itself!
-                    sched_item->set_prev_item(sched_item.get());
-                }
-
-                if (m_schedule_items.size()-1 > 0) {
-                    // This item - previous item is the schedule items - 1
-                    sched_item->set_prev_item(m_schedule_items[m_schedule_items.size()-1].get());
-
-                    // Previous item - next schedule item is the this item
-                    m_schedule_items[m_schedule_items.size()-1]->set_next_item(sched_item.get());
-                }
-
-                // This item - next schedule item is itself
-                sched_item->set_next_item(sched_item.get());
-
-                m_schedule_items.push_back(std::move(sched_item));
-        }
+        m_comm_breaks[cb.schedule_id].push_back(cb);
 
         provider->cache()->next();
 
-        if (hour_count > HOURS_IN_A_DAY) {
+    } while (!provider->cache()->isLast());
+
+    return true;
+}
+
+// Keeps at least HORIZON_HOURS of schedule loaded ahead of now. Runs from status_timer
+// (rate limited) and when no next item can be found. On a DB error it logs and returns;
+// the next check retries.
+void MainWindow::ensure_horizon(bool force)
+{
+    const QDateTime now = QDateTime::currentDateTime();
+
+    if (m_last_horizon_check.isValid()) {
+        const qint64 since = m_last_horizon_check.secsTo(now);
+        if (since >= 0 && since < (force ? FORCED_CHECK_SECS : HORIZON_CHECK_SECS))
+            return;
+    }
+    m_last_horizon_check = now;
+
+    if (!m_loaded_until.isValid())
+        return;   // start-up load has not run yet
+
+    const QDateTime wanted = now.addSecs(HORIZON_HOURS * 3600);
+    const QDateTime this_hour = hour_key(now.date(), now.time().hour());
+
+    for (int round = 0; round < 8 && m_loaded_until < wanted; ++round)
+    {
+        QDateTime from = m_loaded_until;
+
+        // After a long outage do not load hours that are already over
+        if (from < this_hour) {
+            log_error(QString("SCHEDULE_GAP not_loaded_from=%1 to=%2 (hours already past)")
+                          .arg(dt_str(from)).arg(dt_str(this_hour)));
+            from = this_hour;
+        }
+
+        const QDateTime to = from.addSecs(REFILL_HOURS * 3600);
+
+        if (load_window(from, to) < 0) {
+            log_error(QString("SCHEDULE_HORIZON_LOW loaded_until=%1 minutes_left=%2 (DB error, will retry)")
+                          .arg(dt_str(m_loaded_until)).arg(now.secsTo(m_loaded_until) / 60));
+            return;
+        }
+
+        if (m_loaded_until < to)
+            m_loaded_until = to;
+    }
+
+    prune_played();
+}
+
+// Drops finished items older than PRUNE_AFTER_HOURS from the front of broadcast order,
+// so memory stays flat over days. Stops at the first item that is still needed.
+void MainWindow::prune_played()
+{
+    const int n = static_cast<int>(m_schedule_items.size());
+    const int head = head_index();
+    if (n == 0 || head < 0)
+        return;
+
+    const QDateTime cutoff = QDateTime::currentDateTime().addSecs(-PRUNE_AFTER_HOURS * 3600);
+
+    std::set<int> prune_refs;
+    int new_head_ref = -1;
+
+    for (int k = 0; k < n; ++k)
+    {
+        auto si = m_schedule_items[(head + k) % n].get();
+
+        bool removable = si->planned_start().isValid() && si->planned_start() < cutoff
+                         && !is_referenced(si)
+                         && si->db_update_status() != OATS::DBUpdateStatus::Ready
+                         && si->item_status() != OATS::ItemStatus::PLAYING
+                         && si->item_status() != OATS::ItemStatus::CUED
+                         && si->item_status() != OATS::ItemStatus::PAUSED;
+
+        // Keep a break while any of its played spots still waits for its DB write
+        if (removable && si->schedule_type() == OATS::ScheduleType::COMM && m_comm_breaks.contains(si->id())) {
+            for (const auto& cb : m_comm_breaks[si->id()]) {
+                if (cb.break_played && !cb.db_persisted) {
+                    removable = false;
+                    break;
+                }
+            }
+        }
+
+        if (!removable) {
+            new_head_ref = si->schedule_ref();
             break;
         }
 
-        if (!hours.contains(sched_hour)) {
-            hours << sched_hour;
-            ++hour_count;
-        }
+        prune_refs.insert(si->schedule_ref());
+    }
 
-    } while (!provider->cache()->isLast());
+    if (prune_refs.empty() || new_head_ref == -1)
+        return;   // nothing to prune, or everything is old (keep it rather than empty the list)
 
-    std::stable_sort(m_schedule_items.begin(), m_schedule_items.end(),
-                     [](std::unique_ptr<OATS::ScheduleItem> const& lhs, std::unique_ptr<OATS::ScheduleItem> const& rhs){
-        return lhs->hour() < rhs->hour(); });
+    for (auto const& item : m_schedule_items) {
+        if (!prune_refs.contains(item->schedule_ref()))
+            continue;
+        unbind_from_grid(item.get());
+        if (item->schedule_type() == OATS::ScheduleType::COMM)
+            m_comm_breaks.erase(item->id());
+    }
+
+    std::erase_if(m_schedule_items, [&](const std::unique_ptr<OATS::ScheduleItem>& item) {
+        return prune_refs.contains(item->schedule_ref());
+    });
+
+    m_head_ref = new_head_ref;
+
+    const int h = head_index();
+    relink_item(h);
+    relink_item(h - 1);
+
+    refresh_indices();
+
+    log_info(QString("SCHEDULE_PRUNED removed=%1 remaining=%2 older_than=%3")
+                 .arg(prune_refs.size()).arg(m_schedule_items.size()).arg(dt_str(cutoff)));
+
+    display_schedule();
 }
 
+int MainWindow::head_index()
+{
+    if (m_schedule_items.empty())
+        return -1;
+
+    const int idx = index_of(m_head_ref);
+    if (idx >= 0)
+        return idx;
+
+    // Head lost (should not happen): fall back to the earliest planned item
+    auto it = std::min_element(m_schedule_items.begin(), m_schedule_items.end(),
+                               [](const std::unique_ptr<OATS::ScheduleItem>& a,
+                                  const std::unique_ptr<OATS::ScheduleItem>& b) {
+                                   return a->planned_start() < b->planned_start();
+                               });
+    m_head_ref = (*it)->schedule_ref();
+    return static_cast<int>(std::distance(m_schedule_items.begin(), it));
+}
+
+// Vector indices shift when items are inserted or erased: re-derive the cached ones.
+void MainWindow::refresh_indices()
+{
+    for (CurrentPlayItem* cpi : {&m_current_playing_item, &m_current_cued_item}) {
+        if (cpi->item == nullptr)
+            continue;
+        const int idx = index_of(cpi->item->schedule_ref());
+        if (idx < 0)
+            continue;   // idle/blank stand-in, not in the list
+        cpi->schedule_index = idx;
+        cpi->grid_index = idx;
+        cpi->item->set_index(idx);
+    }
+
+    ui->gridScroll->setMaximum(std::max(0, static_cast<int>(m_schedule_items.size()) - MAX_GRID_ITEMS));
+}
+
+void MainWindow::unbind_from_grid(const OATS::ScheduleItem* si)
+{
+    for (auto const& grid_item : m_schedule_grid) {
+        if (grid_item->schedule_item() == si)
+            grid_item->set_subject(blank_item());
+    }
+}
 
 
 int MainWindow::get_comm_duration(int schedule_id)
@@ -1753,11 +2021,14 @@ void MainWindow::on_go_current(bool clicked)
 
 void MainWindow::go_current()
 {
-    if (m_current_playing_item.grid_index > 0 &&
-        m_current_playing_item.grid_index < static_cast<int>(m_schedule_items.size()))
+    // grid_index goes stale when the grid is scrolled (rotated), so look the item up
+    const int cur = (m_current_playing_item.item != nullptr)
+                        ? index_of(m_current_playing_item.item->schedule_ref()) : -1;
+
+    if (cur > 0)
     {
        std::rotate(m_schedule_items.begin(),
-                    m_schedule_items.begin() + m_current_playing_item.grid_index,
+                    m_schedule_items.begin() + cur,
                     m_schedule_items.end());
 
        display_schedule();
@@ -1775,20 +2046,21 @@ void MainWindow::go_current()
 
 void MainWindow::go_to_current_hour()
 {
-    int current_hour = QTime::currentTime().hour();
-
     int header_index = 0;
 
-    for (int i=0; i < static_cast<int>(m_schedule_items.size()) - 1; ++i)
+    // Header of the hour on air now. Date aware: the list can span two days.
+    const QDateTime now = QDateTime::currentDateTime();
+    QDateTime best;
+    for (int i=0; i < static_cast<int>(m_schedule_items.size()); ++i)
     {
-        if (m_schedule_items[i]->schedule_type() == OATS::ScheduleType::HOUR_HEADER &&
-            m_schedule_items[i]->hour() == current_hour )
+        auto si = m_schedule_items[i].get();
+        if (si->schedule_type() == OATS::ScheduleType::HOUR_HEADER &&
+            si->planned_start().isValid() && si->planned_start() <= now &&
+            (!best.isValid() || si->planned_start() > best))
         {
+            best = si->planned_start();
             header_index = i;
-            break;
-
         }
-
     }
 
     //header_index = header_index - 1;
@@ -1852,7 +2124,8 @@ void MainWindow::move_top_current_hour()
     int index = 0;
 
     for (const auto& s_item : m_schedule_items){
-        if (s_item->hour() == QDateTime::currentDateTime().time().hour()){
+        if (s_item->hour() == QDateTime::currentDateTime().time().hour() &&
+            s_item->schedule_date() == QDate::currentDate()){
             break;
         }
         ++index;
@@ -2383,7 +2656,15 @@ void MainWindow::status_timer()
     if (m_current_hour != QTime::currentTime().hour()){
         highlight_current_hour_header();
         m_current_hour = QTime::currentTime().hour();
+        log_info(QString("HOUR_CHANGE now=%1 loaded_until=%2 items=%3")
+                     .arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss"))
+                     .arg(m_loaded_until.toString("yyyy-MM-dd HH:mm"))
+                     .arg(m_schedule_items.size()));
+        ensure_horizon(true);
     }
+
+    // Keep enough schedule loaded ahead (rate limited inside; cheap when nothing to do)
+    ensure_horizon();
 
 
     switch (m_outputA->panel_status())
@@ -2609,44 +2890,72 @@ OATS::OutputPanel* MainWindow::find_output_panel(int panel_id)
     return nullptr;
 }
 
+// Next item to cue after `current_item`, chosen by broadcast order (never by comparing
+// times, which breaks at midnight and when playout runs late or early).
+// Skips headers, played items, items in error and anything already playing.
+// If the end of the loaded schedule is reached, more schedule is loaded and the search
+// is repeated once. Returns nullptr if there is nothing to cue.
 OATS::ScheduleItem* MainWindow::find_next_schedule_item(OATS::ScheduleItem* current_item)
 {
     if (current_item == nullptr)
         return nullptr;
 
-    auto next_schedule_item = current_item;
+    auto cueable = [&](OATS::ScheduleItem* si) {
+        return si != nullptr && si != current_item && si->audio() != nullptr
+               && si->schedule_type() != OATS::ScheduleType::HOUR_HEADER
+               && si->item_status() != OATS::ItemStatus::ERROR_01
+               && si->item_status() != OATS::ItemStatus::PLAYED
+               && si->item_status() != OATS::ItemStatus::PLAYING
+               && si->transition_type() != OATS::TransitionType::SKIP;
+    };
 
-    auto index = index_of(current_item->schedule_ref());
+    auto search = [&]() -> OATS::ScheduleItem* {
+        const int n = static_cast<int>(m_schedule_items.size());
+        const int head = head_index();
+        if (n == 0 || head < 0)
+            return nullptr;
 
-    if (index > 0 )
-        index += 1;
+        const int current = index_of(current_item->schedule_ref());
 
-    if (index < 0)
-        index = 0;
-
-    for(int i=index; i < static_cast<int>(m_schedule_items.size())-1; ++i)
-    {
-        auto next_item = schedule_item(i);
-
-        if (next_item == nullptr || next_item->audio() == nullptr)
-            continue;
-
-        // Skip items with errors
-        if (next_item->item_status() == OATS::ItemStatus::ERROR_01)
-            continue;
-
-        // Skip hour headers
-        if (next_item->schedule_type()== OATS::ScheduleType::HOUR_HEADER)
-            continue;
-
-        if (next_item->schedule_time() > current_item->schedule_time()) {
-            next_schedule_item = next_item;
-            break;
+        if (current < 0) {
+            // Nothing from the list is current yet (start-up): take the first unplayed
+            // item that has not already finished according to the plan.
+            const QDateTime now = QDateTime::currentDateTime();
+            OATS::ScheduleItem* first_unplayed = nullptr;
+            for (int k = 0; k < n; ++k) {
+                auto si = m_schedule_items[(head + k) % n].get();
+                if (!cueable(si))
+                    continue;
+                if (first_unplayed == nullptr)
+                    first_unplayed = si;
+                const QDateTime ends = si->planned_start().addMSecs(
+                    static_cast<qint64>(si->audio()->playable_duration()));
+                if (!si->planned_start().isValid() || ends > now)
+                    return si;
+            }
+            return first_unplayed;
         }
 
+        // Walk forward in broadcast order; reaching the head means the end of the schedule
+        for (int k = 1; k < n; ++k) {
+            const int idx = (current + k) % n;
+            if (idx == head)
+                break;
+            auto si = m_schedule_items[idx].get();
+            if (cueable(si))
+                return si;
+        }
+        return nullptr;
+    };
+
+    auto next = search();
+
+    if (next == nullptr) {
+        ensure_horizon(true);
+        next = search();
     }
 
-    return next_schedule_item;
+    return next;
 }
 
 void MainWindow::cue_commercial_item(OATS::ScheduleItem* next_schedule_item,
@@ -3384,7 +3693,8 @@ void MainWindow::update_item(const std::unique_ptr<OATS::ScheduleItem>& si)
     schedule.set_audio(audio_id);
     schedule.set_schedule_date(si->schedule_date());
     schedule.set_schedule_hour(si->hour());
-    schedule.set_schedule_time(si->schedule_time());
+    // Write back the scheduler's planned time, not the recomputed display time
+    schedule.set_schedule_time(si->planned_start().isValid() ? si->planned_start().time() : si->schedule_time());
     schedule.set_auto_transition(OATS::ScheduleItem::transition_to_db(si->transition_type()));
     schedule.set_play_date(si->play_date());
     schedule.set_play_time(si->play_time());
@@ -3790,11 +4100,17 @@ void MainWindow::delete_schedule_item(int schedule_ref, int grid_pos)
                 grid_item->set_subject(blank_item());
         }
 
+        if (si->schedule_ref() == m_head_ref) {
+            const int n = static_cast<int>(m_schedule_items.size());
+            m_head_ref = (n > 1) ? m_schedule_items[(index + 1) % n]->schedule_ref() : -1;
+        }
+
         m_schedule_items.erase(it);
 
         // `index` now holds the item that followed the deleted one
         relink_item(index);
         relink_item(index-1);
+        refresh_indices();
 
         ui->gridScroll->setSliderPosition(m_scrollbar_current_value);
         ui->gridScroll->setMaximum(std::max(0, static_cast<int>(m_schedule_items.size()) - MAX_GRID_ITEMS));
@@ -3812,14 +4128,16 @@ void MainWindow::reload_schedule(int schedule_ref, int grid_pos)
 {
     auto si = schedule_item(index_of(schedule_ref));
 
-    if (si == nullptr)
+    if (si == nullptr || !si->schedule_date().isValid())
         return;
 
-    const int reload_hour = si->hour();
-    const QDate reload_date = si->schedule_date();
+    // Reload from the start of this item's (date, hour) to the end of what is loaded
+    const QDateTime reload_from = hour_key(si->schedule_date(), si->hour());
+    const QDateTime reload_to = std::max(m_loaded_until, reload_from.addSecs(3600));
 
     auto in_reload_range = [&](const std::unique_ptr<OATS::ScheduleItem>& item){
-        return item->schedule_date() == reload_date && item->hour() >= reload_hour;
+        return item->schedule_date().isValid() &&
+               hour_key(item->schedule_date(), item->hour()) >= reload_from;
     };
 
     // Refuse while something in that range is playing or cued: erasing it would
@@ -3833,19 +4151,31 @@ void MainWindow::reload_schedule(int schedule_ref, int grid_pos)
         }
     }
 
-    for (auto const& grid_item : m_schedule_grid) {
-        auto gsi = grid_item->schedule_item();
-        if (gsi != nullptr && gsi != blank_item() &&
-            gsi->schedule_date() == reload_date && gsi->hour() >= reload_hour)
-            grid_item->set_subject(blank_item());
+    for (auto const& item : m_schedule_items) {
+        if (!in_reload_range(item))
+            continue;
+        unbind_from_grid(item.get());
+        if (item->schedule_type() == OATS::ScheduleType::COMM)
+            m_comm_breaks.erase(item->id());
     }
 
     auto erased = std::erase_if(m_schedule_items, in_reload_range);
 
-    log_info(QString("SCHEDULE_RELOAD date=%1 from_hour=%2 removed=%3")
-                 .arg(reload_date.toString("yyyy-MM-dd")).arg(reload_hour).arg(erased));
+    if (m_schedule_items.empty())
+        m_head_ref = -1;
 
-    fetch_data_from_db(reload_date, reload_hour);
+    // The erased range is the tail of broadcast order, so load_window appends it back
+    m_loaded_until = reload_from;
+
+    log_info(QString("SCHEDULE_RELOAD from=%1 to=%2 removed=%3")
+                 .arg(dt_str(reload_from)).arg(dt_str(reload_to)).arg(erased));
+
+    const int h = head_index();
+    relink_item(h);
+    relink_item(h - 1);
+    refresh_indices();
+
+    load_window(reload_from, reload_to);
 
     display_schedule(grid_pos, std::max(0, index_of(schedule_ref)));
 
@@ -3925,14 +4255,26 @@ void MainWindow::load_item(int schedule_ref, int grid_pos)
     new_item->set_schedule_ref(s_sched_ref++);
     new_item->set_comment("MANUAL-LOAD");
 
-    QTime new_time;
+    // Planned start with date, so an item added at 23:58 is planned for tomorrow 00:0x
+    QDateTime new_planned;
     if (item_at_cursor->schedule_type() == OATS::ScheduleType::HOUR_HEADER){
-        new_time = QTime::fromString(QTime::currentTime().toString(), "hh:mm:ss");
+        new_planned = item_at_cursor->planned_start().isValid()
+                          ? item_at_cursor->planned_start() : QDateTime::currentDateTime();
+    } else if (item_at_cursor->planned_start().isValid()) {
+        new_planned = item_at_cursor->planned_start().addMSecs(
+                          static_cast<qint64>(item_at_cursor->audio()->playable_duration()));
     } else {
-        new_time = item_at_cursor->schedule_time().addMSecs(
-                     item_at_cursor->audio()->playable_duration() );
+        new_planned = QDateTime(item_at_cursor->schedule_date().isValid() ? item_at_cursor->schedule_date()
+                                                                          : QDate::currentDate(),
+                                item_at_cursor->schedule_time().isValid() ? item_at_cursor->schedule_time()
+                                                                          : QTime::currentTime());
     }
+    new_planned.setTime(QTime(new_planned.time().hour(), new_planned.time().minute(), new_planned.time().second()));
 
+    QTime new_time = new_planned.time();
+
+    new_item->set_planned_start(new_planned);
+    new_item->set_schedule_date(new_planned.date());
     new_item->set_schedule_time(new_time);
     new_item->set_hour(new_time.hour());
 
@@ -3993,8 +4335,17 @@ void MainWindow::load_item(int schedule_ref, int grid_pos)
         OATS::ScheduleItem* sched_item(new_item.get());
 
         insert_pos = std::clamp(insert_pos, 0, static_cast<int>(m_schedule_items.size()));
+
+        // Dropped on the first item in broadcast order: the new item becomes the first
+        const bool new_head = (schedule_ref == m_head_ref && insert_pos == head_index());
+
         auto it = m_schedule_items.begin()+insert_pos;
         m_schedule_items.insert(it,  std::move(new_item));
+
+        if (new_head || m_head_ref == -1)
+            m_head_ref = sched_item->schedule_ref();
+
+        refresh_indices();
 
 
         // ---- Set Pointer Links ----
@@ -4064,11 +4415,16 @@ void MainWindow::cue_item()
         return;
     }
 
-    if (next_schedule_item->schedule_date() < QDate::currentDate() )
-        return;
-
-    if (next_schedule_item->schedule_time() < QTime::currentTime() )
-        return;
+    // No time-of-day guard here: it failed across midnight and whenever playout ran late.
+    // A late item is still cued (dead air is worse); lateness is logged.
+    if (next_schedule_item->planned_start().isValid()) {
+        const qint64 late_s = next_schedule_item->planned_start().secsTo(QDateTime::currentDateTime());
+        if (late_s > LATE_CUE_WARN_SECS)
+            log_info(QString("CUE_LATE sched_id=%1 planned=%2 late_by_s=%3")
+                         .arg(next_schedule_item->id())
+                         .arg(next_schedule_item->planned_start().toString("yyyy-MM-dd HH:mm:ss"))
+                         .arg(late_s));
+    }
 
     if (m_current_playing_item.item != next_schedule_item) {
         int next_index = index_of(next_schedule_item->schedule_ref());

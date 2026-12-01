@@ -68,7 +68,8 @@ namespace OATS{
         if (schedule_item->schedule_type() == OATS::ScheduleType::HOUR_HEADER){
             set_label("");
 
-            if (schedule_item->hour() == QTime::currentTime().hour()) {
+            if (schedule_item->hour() == QTime::currentTime().hour() &&
+                schedule_item->schedule_date() == QDate::currentDate()) {
 
                  setStyleSheet( R"(QFrame#TimePanel {
                        border: 1px solid #ff4d4d;

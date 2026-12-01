@@ -164,6 +164,15 @@ public:
     constexpr static int MAX_GRID_ITEMS = 10;
     constexpr static int MAX_PLAYLIST_ITEMS = 10;
 
+    // Schedule horizon: keep at least HORIZON_HOURS of schedule loaded ahead of now.
+    constexpr static int INITIAL_LOAD_HOURS = 12;   // loaded at start-up, from the previous hour
+    constexpr static int HORIZON_HOURS = 6;         // refill when less than this is loaded ahead
+    constexpr static int REFILL_HOURS = 6;          // hours fetched per refill
+    constexpr static int PRUNE_AFTER_HOURS = 3;     // finished items older than this are dropped
+    constexpr static int HORIZON_CHECK_SECS = 60;   // how often the horizon is checked
+    constexpr static int FORCED_CHECK_SECS = 5;     // min gap between forced refills (no next item)
+    constexpr static int LATE_CUE_WARN_SECS = 120;  // log CUE_LATE when an item is this late
+
     constexpr static int YIELD_FADE_DELAY = 3000;
     constexpr static int YIELD_FADE_OUT = 7000;
 
@@ -241,6 +250,13 @@ public:
     void calculate_time_stats();
 
     void fetch_data_from_db(QDate, int);
+    int load_window(const QDateTime& from, const QDateTime& to);
+    bool fetch_commercials_window(const QDateTime& from, const QDateTime& to);
+    void ensure_horizon(bool force = false);
+    void prune_played();
+    int head_index();
+    void refresh_indices();
+    void unbind_from_grid(const OATS::ScheduleItem*);
     void fetch_commercials_bydate(QDate);
     void remove_empty_commercial_breaks();
     void build_hour_headers(QDate, int);
@@ -474,6 +490,14 @@ private:
     // m_blank_item - bound to grid rows when the playlist has fewer rows than the grid
     std::unique_ptr<OATS::ScheduleItem> m_idle_item;
     std::unique_ptr<OATS::ScheduleItem> m_blank_item;
+
+    // m_schedule_items is kept in broadcast order, but the grid scrolls by rotating it,
+    // so the order is cyclic. m_head_ref is the first item in broadcast order: walking
+    // forward from any item, reaching the head means the end of the loaded schedule.
+    int m_head_ref{-1};
+    QDateTime m_loaded_from;        // start of the loaded window (hour aligned)
+    QDateTime m_loaded_until;       // end of the loaded window, exclusive (hour aligned)
+    QDateTime m_last_horizon_check;
 
 };
 
