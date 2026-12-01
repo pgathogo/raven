@@ -268,6 +268,7 @@ public:
     void refresh_indices();
     void unbind_from_grid(const OATS::ScheduleItem*);
     void sync_scrollbar();
+    void retime_from(OATS::ScheduleItem* playing, OATS::OutputPanel* op);
     bool can_cue_on(OATS::ScheduleItem*, OATS::OutputPanel*);
     void jump_to_new_hour();
     void setup_output_player(std::shared_ptr<AUDIO::AudioPlayer>&, const QString& output);

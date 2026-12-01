@@ -3435,6 +3435,10 @@ void MainWindow::play_audio(OATS::OutputPanel* op)
         if (grid_index >= 0 && grid_index < static_cast<int>(m_schedule_grid.size()))
             recompute_time(grid_index);
 
+        // Re-time everything after this item from the real start time, so the playlist
+        // matches the clock again after a late start, a skip or a dead-air recovery
+        retime_from(op->schedule_item(), op);
+
         m_now_play_widget->setTitle(m_current_playing_item.item->audio()->title()->to_qstring());
 
         broadcast_player_mode(OATS::PlayerMode::Playing);
@@ -5456,6 +5460,53 @@ bool MainWindow::can_cue_on(OATS::ScheduleItem* si, OATS::OutputPanel* op)
     }
 
     return true;
+}
+
+// Expected start times of the rest of the loaded schedule, from the moment `playing`
+// really started on `op`: each item starts when the one before it ends (breaks count
+// their spots). Only the displayed time changes; the scheduler's plan (planned_start)
+// is kept, and is what is written back to the database.
+void MainWindow::retime_from(OATS::ScheduleItem* playing, OATS::OutputPanel* op)
+{
+    if (playing == nullptr || playing->audio() == nullptr)
+        return;
+
+    const int n = static_cast<int>(m_schedule_items.size());
+    const int head = head_index();
+    const int start_idx = index_of(playing->schedule_ref());
+    if (n == 0 || head < 0 || start_idx < 0)
+        return;
+
+    const long long elapsed_ms = (op != nullptr && op->start_tick_stamp() > 0)
+                                     ? std::max(0LL, m_audio_tool.get_tick_count() - op->start_tick_stamp()) : 0;
+    const QDateTime started = QDateTime::currentDateTime().addMSecs(-elapsed_ms);
+
+    playing->set_schedule_time(started.time());
+
+    QDateTime next_start = started.addMSecs(static_cast<qint64>(playing->audio()->playable_duration()));
+    int retimed = 0;
+
+    for (int k = 1; k < n; ++k) {
+        const int idx = (start_idx + k) % n;
+        if (idx == head)
+            break;
+
+        auto si = m_schedule_items[idx].get();
+        if (si->audio() == nullptr || si->schedule_type() == OATS::ScheduleType::HOUR_HEADER)
+            continue;
+        if (si->item_status() == OATS::ItemStatus::PLAYED || si->item_status() == OATS::ItemStatus::ERROR_01)
+            continue;
+
+        si->set_schedule_time(next_start.time());
+        next_start = next_start.addMSecs(static_cast<qint64>(si->audio()->playable_duration()));
+        ++retimed;
+    }
+
+    const qint64 drift_s = playing->planned_start().isValid() ? playing->planned_start().secsTo(started) : 0;
+    log_info(QString("SCHEDULE_RETIMED from_sched_id=%1 started=%2 drift_s=%3 items=%4")
+                 .arg(playing->id()).arg(started.toString("HH:mm:ss")).arg(drift_s).arg(retimed));
+
+    display_schedule();   // repaint the visible rows with the new times
 }
 
 OATS::ScheduleItem* MainWindow::blank_item()
