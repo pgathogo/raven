@@ -2688,7 +2688,23 @@ void MainWindow::status_timer()
                      .arg(m_loaded_until.toString("yyyy-MM-dd HH:mm"))
                      .arg(m_schedule_items.size()));
         ensure_horizon(true);
-        jump_to_new_hour();
+        const QDateTime now = QDateTime::currentDateTime();
+        m_hour_jump_pending = QDateTime(now.date(), QTime(now.time().hour(), 0, 0));
+        m_hour_jump_last_reason.clear();
+    }
+
+    // Top-of-hour jump: tried on every tick until it is done or there is nothing to do.
+    // A crossfade or a cue that is still settling at the exact second no longer loses it.
+    if (m_hour_jump_pending.isValid()) {
+        const qint64 waited_s = m_hour_jump_pending.secsTo(QDateTime::currentDateTime());
+        if (jump_to_new_hour(m_hour_jump_pending)) {
+            m_hour_jump_pending = QDateTime();
+        } else if (waited_s > HOUR_JUMP_WINDOW_SECS || waited_s < 0) {
+            log_warn(QString("HOUR_JUMP_GAVE_UP hour=%1 last_reason=%2")
+                         .arg(m_hour_jump_pending.toString("yyyy-MM-dd HH:mm"))
+                         .arg(m_hour_jump_last_reason));
+            m_hour_jump_pending = QDateTime();
+        }
     }
 
     // Keep enough schedule loaded ahead (rate limited inside; cheap when nothing to do)
@@ -3219,6 +3235,34 @@ void MainWindow::calculate_trigger_times()
 
              // Do some drop item calculations
              drop_start_mark = -1;
+
+             // Top of the hour: the first item of a new hour does not start before hh:00.
+             // Mixes accumulate, so the hour used to begin up to ~30 s early. The last item
+             // of the old hour now plays on past its mix point, up to its own end; if it ends
+             // before hh:00 the new hour starts then (EARLY_START), so there is no dead air.
+             if (track_start_mark > 0 && next_schedule_item->planned_start().isValid() &&
+                 m_current_playing_item.item->planned_start().isValid()) {
+                 const QDateTime np = next_schedule_item->planned_start();
+                 const QDateTime next_hour(np.date(), QTime(np.time().hour(), 0, 0));
+                 const qint64 ms_to_hour = QDateTime::currentDateTime().msecsTo(next_hour);
+                 if (m_current_playing_item.item->planned_start() < next_hour && ms_to_hour > 0) {
+                     const long long hour_tick = m_audio_tool.get_tick_count() + ms_to_hour;
+                     const long long end_tick = current_play_start_time + static_cast<long long>(audio_duration);
+                     const long long held = std::min(hour_tick, end_tick);
+                     if (held > track_start_mark && m_hour_hold_logged_id != next_schedule_item->id()) {
+                         m_hour_hold_logged_id = next_schedule_item->id();
+                         log_info(QString("HOUR_HOLD next_sched_id=%1 hour=%2 held_ms=%3 until=%4")
+                                      .arg(next_schedule_item->id())
+                                      .arg(next_hour.toString("yyyy-MM-dd HH:mm"))
+                                      .arg(held - track_start_mark)
+                                      .arg(held == hour_tick ? "top_of_hour" : "end_of_item"));
+                     }
+                     if (held > track_start_mark) {
+                         track_start_mark = held;
+                         fade_start_mark = -1;
+                     }
+                 }
+             }
 
             }
 
@@ -5350,27 +5394,46 @@ void MainWindow::sync_scrollbar()
 // Top of a new hour: if the item on air belongs to an earlier hour, fade it and start the
 // first item of the new hour. A commercial break is never cut: it finishes, and the top of
 // the hour is what is cued after it.
-void MainWindow::jump_to_new_hour()
+// Returns true when the hour is handled (jumped, or nothing to do), false to try again on
+// the next tick (e.g. a crossfade is still running). Every outcome is logged.
+bool MainWindow::jump_to_new_hour(const QDateTime& hour_start)
 {
-    if (m_operator_stopped)
-        return;
+    const QString hour_str = hour_start.toString("yyyy-MM-dd HH:mm");
 
-    const QDateTime now = QDateTime::currentDateTime();
-    const QDateTime hour_start(now.date(), QTime(now.time().hour(), 0, 0));
+    auto finish = [&](const QString& reason) {
+        log_info(QString("HOUR_JUMP_SKIPPED hour=%1 reason=%2").arg(hour_str).arg(reason));
+        return true;
+    };
+    auto retry = [&](const QString& reason) {
+        if (reason != m_hour_jump_last_reason)
+            log_info(QString("HOUR_JUMP_WAIT hour=%1 reason=%2").arg(hour_str).arg(reason));
+        m_hour_jump_last_reason = reason;
+        return false;
+    };
+
+    if (m_operator_stopped)
+        return finish("operator_stopped");
 
     // The output on air (not the one fading out)
     OATS::OutputPanel* on_air = nullptr;
+    bool fading = false;
     for (OATS::OutputPanel* op : {m_outputA, m_outputB}) {
-        if (op != nullptr && op->panel_status() == OATS::PanelStatus::PLAYING &&
-            op->schedule_item() != nullptr && !op->forced_fade_out())
+        if (op == nullptr || op->panel_status() != OATS::PanelStatus::PLAYING || op->schedule_item() == nullptr)
+            continue;
+        if (op->forced_fade_out())
+            fading = true;
+        else
             on_air = op;
     }
     if (on_air == nullptr)
-        return;
+        return fading ? retry("crossfade_in_progress") : finish("nothing_on_air");
 
     auto current = on_air->schedule_item();
-    if (!current->planned_start().isValid() || current->planned_start() >= hour_start)
-        return;   // already playing the new hour (or an operator-loaded item without a plan)
+    if (!current->planned_start().isValid())
+        return finish(QString("no_plan sched_id=%1").arg(current->id()));
+    if (current->planned_start() >= hour_start)
+        return finish(QString("already_in_hour sched_id=%1 planned=%2")
+                          .arg(current->id()).arg(current->planned_start().toString("yyyy-MM-dd HH:mm:ss")));
 
     // Header of the new hour
     const int n = static_cast<int>(m_schedule_items.size());
@@ -5384,8 +5447,8 @@ void MainWindow::jump_to_new_hour()
         }
     }
     if (header < 0 || head < 0) {
-        log_warn(QString("HOUR_JUMP_NO_HEADER hour=%1").arg(hour_start.toString("yyyy-MM-dd HH:mm")));
-        return;
+        log_warn(QString("HOUR_JUMP_NO_HEADER hour=%1 items=%2").arg(hour_str).arg(n));
+        return true;
     }
 
     // First playable item after the header, in broadcast order
@@ -5395,7 +5458,9 @@ void MainWindow::jump_to_new_hour()
         if (idx == head)
             break;
         auto si = m_schedule_items[idx].get();
-        if (si->audio() == nullptr || si->schedule_type() == OATS::ScheduleType::HOUR_HEADER ||
+        if (si->schedule_type() == OATS::ScheduleType::HOUR_HEADER)
+            break;   // the new hour has nothing playable
+        if (si->audio() == nullptr ||
             si->item_status() == OATS::ItemStatus::PLAYED || si->item_status() == OATS::ItemStatus::PLAYING ||
             si->item_status() == OATS::ItemStatus::ERROR_01 || si->transition_type() == OATS::TransitionType::SKIP)
             continue;
@@ -5405,9 +5470,27 @@ void MainWindow::jump_to_new_hour()
         }
     }
     if (top == nullptr) {
-        log_warn(QString("HOUR_JUMP_NO_ITEM hour=%1").arg(hour_start.toString("yyyy-MM-dd HH:mm")));
-        return;
+        log_warn(QString("HOUR_JUMP_NO_ITEM hour=%1").arg(hour_str));
+        return true;
     }
+
+    OATS::OutputPanel* other = (on_air == m_outputA) ? m_outputB : m_outputA;
+
+    // A fade-out still running on the other output: end it so the top of the hour can be cued
+    if (other->panel_status() == OATS::PanelStatus::PLAYING || other->panel_status() == OATS::PanelStatus::PAUSED)
+        stop_audio(other);
+
+    if (!(other->panel_status() == OATS::PanelStatus::CUED && other->schedule_item() == top)) {
+        top->set_play_channel(other->panel_name() == "A" ? ChannelA : ChannelB);
+        if (top->schedule_type() == OATS::ScheduleType::COMM)
+            cue_commercial_item(top, other);
+        else
+            cue_schedule_item(top, other);
+    }
+
+    if (!(other->panel_status() == OATS::PanelStatus::CUED && other->schedule_item() == top))
+        return retry(QString("cue_failed out=%1 status=%2 to_sched_id=%3")
+                         .arg(other->panel_name()).arg(static_cast<int>(other->panel_status())).arg(top->id()));
 
     // Items of the previous hour that will not be played
     int skipped = 0;
@@ -5420,32 +5503,25 @@ void MainWindow::jump_to_new_hour()
             ++skipped;
     }
 
-    OATS::OutputPanel* other = (on_air == m_outputA) ? m_outputB : m_outputA;
+    const bool is_break = current->schedule_type() == OATS::ScheduleType::COMM;
 
-    if (other->panel_status() == OATS::PanelStatus::PLAYING)
-        stop_audio(other);   // a fade-out still running
-
-    if (!(other->panel_status() == OATS::PanelStatus::CUED && other->schedule_item() == top)) {
-        top->set_play_channel(other->panel_name() == "A" ? ChannelA : ChannelB);
-        if (top->schedule_type() == OATS::ScheduleType::COMM)
-            cue_commercial_item(top, other);
-        else
-            cue_schedule_item(top, other);
-    }
-
-    log_info(QString("HOUR_JUMP hour=%1 from_sched_id=%2 from_planned=%3 to_sched_id=%4 to_planned=%5 skipped=%6%7")
-                 .arg(hour_start.toString("yyyy-MM-dd HH:mm"))
+    log_info(QString("HOUR_JUMP hour=%1 out=%2 from_sched_id=%3 from_planned=%4 to_out=%5 to_sched_id=%6 to_planned=%7 skipped=%8 action=%9")
+                 .arg(hour_str).arg(on_air->panel_name())
                  .arg(current->id()).arg(current->planned_start().toString("HH:mm:ss"))
+                 .arg(other->panel_name())
                  .arg(top->id()).arg(top->planned_start().toString("HH:mm:ss"))
                  .arg(skipped)
-                 .arg(current->schedule_type() == OATS::ScheduleType::COMM ? " action=AFTER_BREAK" : " action=FADE"));
+                 .arg(is_break ? "AFTER_BREAK" : "FADE"));
 
-    if (current->schedule_type() != OATS::ScheduleType::COMM) {
+    if (!is_break) {
         fade_audio(on_air);
         play_audio(other);
+        if (other->panel_status() != OATS::PanelStatus::PLAYING)
+            log_error(QString("HOUR_JUMP_PLAY_FAILED out=%1 to_sched_id=%2").arg(other->panel_name()).arg(top->id()));
     }
 
     go_to_current_hour();
+    return true;
 }
 
 // Checks before cueing `si` on `op`. An output that is still on air (e.g. fading out after a
@@ -5461,9 +5537,11 @@ bool MainWindow::can_cue_on(OATS::ScheduleItem* si, OATS::OutputPanel* op)
         return true;   // jingle output keeps its own behaviour
 
     if (op->panel_status() == OATS::PanelStatus::PLAYING || op->panel_status() == OATS::PanelStatus::PAUSED) {
-        if (op->schedule_item() != si)
+        if (op->schedule_item() != si && m_cue_deferred_logged_id != si->id()) {
+            m_cue_deferred_logged_id = si->id();   // once per item: it is retried every tick
             log_info(QString("CUE_DEFERRED out=%1 sched_id=%2 (output still on air)")
                          .arg(op->panel_name()).arg(si->id()));
+        }
         return false;
     }
 

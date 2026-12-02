@@ -270,7 +270,7 @@ public:
     void sync_scrollbar();
     void retime_from(OATS::ScheduleItem* playing, OATS::OutputPanel* op);
     bool can_cue_on(OATS::ScheduleItem*, OATS::OutputPanel*);
-    void jump_to_new_hour();
+    bool jump_to_new_hour(const QDateTime& hour_start);
     void setup_output_player(std::shared_ptr<AUDIO::AudioPlayer>&, const QString& output);
     AUDIO::AudioPlayer* player_for(OATS::OutputPanel*);
     void hand_over(OATS::OutputPanel* from);
@@ -533,9 +533,14 @@ private:
     long long m_dead_air_since{-1};
     bool m_dead_air_alarmed{false};
     bool m_operator_stopped{true};   // true until the first play, and after a STOP
+    QDateTime m_hour_jump_pending;   // top of the hour still to be handled (invalid: none)
+    QString m_hour_jump_last_reason; // last retry reason logged, to avoid repeating it
+    int m_hour_hold_logged_id{-1};   // HOUR_HOLD is logged once per item
+    int m_cue_deferred_logged_id{-1};
 
     // Health: heartbeat, loop lag, clock jumps
     constexpr static int HEARTBEAT_SECS = 60;
+    constexpr static int HOUR_JUMP_WINDOW_SECS = 60;
     std::unique_ptr<QTimer> m_heartbeat_timer;
     qint64 m_started_ms{0};
     long long m_last_status_tick{-1};
