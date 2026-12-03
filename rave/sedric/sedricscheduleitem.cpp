@@ -108,7 +108,6 @@ namespace SEDRIC{
     }
     QString SedricScheduleItem::play_time()
     {
-        qDebug() << "Play Time: "<< schedule()->play_time()->value().toString("hhh:mm:ss");
 
         return schedule()->play_time()->value().toString("hh:mm:ss");
     }
@@ -382,10 +381,9 @@ namespace SEDRIC{
                 schedule->set_auto_transition(str_to_int(field_value));
 
             if (field_name == "play_date")
-                schedule->set_play_date(QDate::fromString(QString::fromStdString(field_value), "yyyy/MM/dd"));
+                schedule->set_play_date(QDate::fromString(QString::fromStdString(field_value), "yyyy-MM-dd"));
 
             if (field_name == "play_time") {
-                qDebug() << stoq(field_value);
                 schedule->set_play_time(QTime::fromString(QString::fromStdString(field_value), "hh:mm:ss"));
             }
 
@@ -435,7 +433,9 @@ namespace SEDRIC{
         for (int const& hour : selected_hours){
 
             for (auto schedule : results){
-                if (schedule->schedule_hour()->value() == hour){
+
+                if (schedule->schedule_hour()->value() == hour)
+                {
 
                     if (schedule->schedule_item_type()->currText() == "SONG"){
                         create_row_item<SEDRIC::SongItem>(schedule, m_model->rowCount());

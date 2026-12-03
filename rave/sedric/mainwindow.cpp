@@ -1077,7 +1077,6 @@ void MainWindow::select_date_time()
         std::sort(current_selection.begin(), current_selection.end());
         std::sort(selection.begin(), selection.end());
 
-
         print_vector(selection, "Hours After Selection");
 
         clear_schedule_model();
@@ -1099,6 +1098,7 @@ void MainWindow::select_date_time()
         */
 
         m_datetime_selection.sel_date = dts->selection().sel_date;
+        m_datetime_selection.sel_hours = dts->selection().sel_hours;
 
         fetch_data(m_datetime_selection.sel_date, selection);
 

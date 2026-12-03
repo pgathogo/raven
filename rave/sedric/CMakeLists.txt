@@ -94,6 +94,8 @@ else()
     ../framework/datetimeselector.cpp
     ../framework/Logger.h
     ../framework/Logger.cpp
+    ../framework/ravensetup.h
+    ../framework/ravensetup.cpp
 
     ../security/authentication.cpp
     ../security/baserole.h
