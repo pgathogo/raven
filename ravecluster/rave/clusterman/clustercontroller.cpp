@@ -9,6 +9,7 @@
 #include "../framework/choicefield.h"
 #include "../framework/ravenexception.h"
 #include "../framework/ravensetup.h"
+#include "../framework/audio_store.h"
 
 #include "../security/authentication.h"
 #include "../security/user.h"
@@ -256,9 +257,8 @@ namespace ClusterManager
     std::shared_ptr<RavenSetup> ClusterController::fetch_setup_for_station(ClusterManager::Station* station)
     {
         auto server = get_server_from_station(station);
-
         ConnInfo ci = get_server_conn_info(server);
-        ci.db_name = station->db_name()->value(); // TODO:: How to include this when making conninfo
+        ci.db_name = station->db_name()->value(); // TODO:: How to include 'db_name' when making conninfo above
 
         std::shared_ptr<RavenSetup> setup = std::make_shared<RavenSetup>();
 
@@ -281,6 +281,34 @@ namespace ClusterManager
         }
 
         return setup;
+
+    }
+
+    std::vector<std::shared_ptr<AudioStore>> ClusterController::fetch_audio_stores(ClusterManager::Station* station)
+    {
+        auto server = get_server_from_station(station);
+        ConnInfo ci = get_server_conn_info(server);
+        ci.db_name = station->db_name()->value(); // TODO:: How to include 'db_name' when making conninfo above
+
+        std::vector<std::shared_ptr<AudioStore>> audio_stores;
+
+        Authentication auth(ci);
+        EntityDataModel audio_store_edm(std::make_shared<AudioStore>(), auth);
+
+        try {
+            audio_store_edm.all();
+        } catch (DatabaseException& de) {
+            std::cout << de.errorMessage() << '\n';
+        }
+
+        for (auto const& [name, entity] : audio_store_edm.modelEntities()) {
+            auto audio_store = dynamic_pointer_cast<AudioStore>(entity);
+
+            audio_stores.push_back(audio_store);
+
+        }
+
+        return audio_stores;
 
     }
 
@@ -316,6 +344,13 @@ namespace ClusterManager
     bool ClusterController::save_station_setup(ClusterManager::Station* station)
     {
         auto server = get_server_from_station(station);
+
+        qDebug() << "Server Name: "  << server->server_name()->to_qstring();
+        qDebug() << "IP Address : "  << server->server_ip()->to_qstring();
+        qDebug() << "Port       : "  << server->port_no()->value();
+
+
+
         ConnInfo ci = get_server_conn_info(server);
         ci.db_name = station->db_name()->value();
 

@@ -13,6 +13,7 @@ class User;
 }
 
 class RavenSetup;
+class AudioStore;
 
 namespace ClusterManager {
 
@@ -60,6 +61,8 @@ class Server;
         std::vector<int> stations_attached_to_user(std::string);
 
         std::shared_ptr<RavenSetup> fetch_setup_for_station(ClusterManager::Station*);
+        std::vector<std::shared_ptr<AudioStore>> fetch_audio_stores(ClusterManager::Station*);
+
         bool save_station_setup(ClusterManager::Station*);
         bool cluster_server_authentication();
     private:

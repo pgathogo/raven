@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <chrono>
 
 #include <QApplication>
 #include <QMainWindow>
@@ -74,6 +75,19 @@ protected:
 
 
 using FileOperationResult = std::tuple<bool, std::string>;
+
+struct ScopedTimer {
+    std::chrono::time_point<std::chrono::steady_clock> start = std::chrono::steady_clock::now();
+
+    ScopedTimer() { std::cout << "Timer Started...\n"; }
+
+    ~ScopedTimer() {
+        auto end = std::chrono::steady_clock::now();
+        auto ms = std::chrono::duration<double, std::milli>(end - start).count();
+        std::cout << "Elapsed: " << ms << " ms\n";
+    }
+
+};
 
 
 
@@ -162,9 +176,20 @@ public:
         auto active_audio = std::make_tuple(audio.is_deleted()->qualified_column_name<AUDIO::Audio>(), "=", false);
         FRAMEWORK::RelationMapper* r_mapper = new FRAMEWORK::RelationMapper();
         r_mapper = m_audio_entity_data_model->select_related(folder, artist, genre)->filter(folder_filter, active_audio);
+
+
+        // auto start = std::chrono::steady_clock::now();
+        // std::cout << "Fetching audio for folder ...\n" ;
+
         fetch_folder_audio(r_mapper);
 
+        // auto end = std::chrono::steady_clock::now();
+        // auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
+
+        // std::cout << "Execuation Time: " << duration.count() << " milliseconds \n";
     }
+
+
 protected:
     bool eventFilter(QObject*, QEvent*);
 

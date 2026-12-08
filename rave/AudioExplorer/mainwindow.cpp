@@ -97,6 +97,7 @@ MainWindow::MainWindow(QApplication* qapp, const StationInfo& si,
     connect(ui->btnImport, &QPushButton::clicked, this, &MainWindow::import_audio);
     connect(ui->btnAudioProp, &QPushButton::clicked, this, &MainWindow::audio_properties);
     connect(ui->btnPlay, &QPushButton::clicked, this, &MainWindow::play_btn_clicked);
+
     // connect(ui->btnCueEdit, &QPushButton::clicked, this, &MainWindow::cue_edit);
     connect(ui->btnEditor, &QPushButton::clicked, this, &MainWindow::audio_editor);
     connect(ui->btnCut, &QPushButton::clicked, this, &MainWindow::cut_audio);
@@ -391,7 +392,9 @@ void MainWindow::fetch_audio_for_folder(int folder_id)
     auto audio = std::make_unique<AUDIO::Audio>();
     auto folder_filter = std::make_tuple(audio->folder()->qualified_column_name<AUDIO::Audio>(),"=", folder_id);
     //fetch_folder_audio(folder_filter);
+
     fetch_filtered_audio(folder_filter);
+
 }
 
 void MainWindow::track_toolbar_icons()
@@ -787,15 +790,19 @@ void MainWindow::fetch_folder_audio(FRAMEWORK::RelationMapper* r_mapper)
 
     r_mapper->map_data();
 
-    for (auto const& [record_id, record] : r_mapper->mapped_entities()){
+
+    for (auto const& [record_id, record] : r_mapper->mapped_entities())
+    {
 
         auto audio_uPtr = std::make_unique<AUDIO::Audio>();
 
         bool audio_is_constructed = false;
 
-        for (auto const& [table_name, entities] : record){
+        for (auto const& [table_name, entities] : record)
+        {
 
-            for (auto const& entity : entities){
+            for (auto const& entity : entities)
+            {
 
                 if (audio_uPtr->tableName() == entity->tableName() &&
                     !audio_is_constructed){
@@ -842,7 +849,6 @@ void MainWindow::fetch_folder_audio(FRAMEWORK::RelationMapper* r_mapper)
         }
 
     }
-
     show_audio_data();
 
 }
@@ -851,7 +857,8 @@ void MainWindow::show_audio_data()
 {
     set_track_view();
 
-    for(auto& [name, entity] : m_audio_entity_data_model->modelEntities()){
+    for(auto& [name, entity] : m_audio_entity_data_model->modelEntities())
+    {
         AUDIO::Audio* audio = dynamic_cast<AUDIO::Audio*>(entity.get());
 
         if (audio->audio_type()->displayName() == "Song")

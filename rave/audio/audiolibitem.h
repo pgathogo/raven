@@ -64,6 +64,8 @@ namespace AUDIO{
             auto file_extension = new T(item->file_extension());
 
             QFileInfo fi(item->file_path());
+
+            /*
             if (!fi.exists()) {
                 QFont item_font = artist->font();
                 item_font.setStrikeOut(true);
@@ -90,6 +92,7 @@ namespace AUDIO{
                 file_extension->setForeground(QBrush(QColor(Qt::red)));
                 file_extension->setFont(item_font);
             }
+            */
 
             if (audio->title()->visible())
                 columns.append(title);

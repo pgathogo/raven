@@ -235,6 +235,7 @@ class Setup(models.Model):
     magicsoft_logfile_path = models.CharField(max_length=300, null=True, blank=True)
     cts_filepath = models.CharField(max_length=300, null=True, blank=True )
 
+
 class Content(models.Model):
     name = models.CharField(max_length=255)
     display_name = models.CharField(max_length=255, null=True, blank=True)
@@ -393,6 +394,11 @@ class Audio(Daypart):
     filesize = models.IntegerField(null=True)
     notes = models.TextField(blank=True, null=True)
     add_login = models.CharField(max_length=15, null=True, blank=True)
+
+class AudioStore(models.Model):
+    store_name = models.CharField(max_length=255)
+    store_path = models.CharField(max_length=300)
+    store_type = models.CharField(max_length=20, choices=AUDIO_TYPE, default='SONG')
 
 PLAY_STATUS = (
         ('WAITING','WAITING'),

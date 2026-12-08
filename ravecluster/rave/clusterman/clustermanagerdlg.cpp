@@ -672,9 +672,14 @@ void ClusterManagerDlg::edit_station(StationNode* station_node)
 
     if (sform->exec()){
 
+        qDebug() << "AAA";
+
         Authentication cauth;
         EntityDataModel edm(std::make_shared<ClusterManager::Station>(), cauth);
+        qDebug() << "BBB";
         edm.updateEntity(*station);
+
+        qDebug() << "CCC";
 
         station_node->setText(0, stoq(station->station_name()->value()));
     }

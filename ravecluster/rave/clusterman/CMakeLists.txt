@@ -161,6 +161,8 @@ set(PROJECT_SOURCES
         ${rave_framework_INCLUDE_DIRS}/logger.cpp
         ${rave_framework_INCLUDE_DIRS}/ravensetup.h
         ${rave_framework_INCLUDE_DIRS}/ravensetup.cpp
+        ${rave_framework_INCLUDE_DIRS}/audio_store.h
+        ${rave_framework_INCLUDE_DIRS}/audio_store.cpp
 
 
         ${UTILS_DIR}/notificationbar.h
