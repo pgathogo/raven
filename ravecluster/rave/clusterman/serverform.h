@@ -45,6 +45,7 @@ public slots:
 private:
     Ui::ServerForm *ui;
     ClusterManager::Server* m_server;
+    bool m_password_unreadable{false};
 };
 
 #endif // SERVERFORM_H

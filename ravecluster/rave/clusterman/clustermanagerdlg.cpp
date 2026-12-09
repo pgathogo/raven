@@ -7,6 +7,7 @@
 #include <QUuid>
 #include <QAction>
 #include <QMenu>
+#include <QTimer>
 #include <QMessageBox>
 
 #include <QJsonObject>
@@ -40,6 +41,8 @@
 
 #include "clusterform.h"
 #include "stationform.h"
+#include "dbconnections.h"
+#include "passwordkeyui.h"
 #include "serverform.h"
 #include "storagediskform.h"
 #include "audiofolderform.h"
@@ -118,6 +121,12 @@ ClusterManagerDlg::ClusterManagerDlg(QWidget *parent)
 
 
     load_data();
+
+    // After the window is up: make sure this PC holds the key for the stored
+    // server passwords, and move old character-shift passwords to AES-256.
+    QTimer::singleShot(0, this, [this](){
+        ClusterManager::PasswordKeyUi::check_and_migrate(this, *m_cluster_controller);
+    });
 }
 
 QMap<QString, QVariant> ClusterManagerDlg::make_node_data(ConfigItemType node_type)
@@ -590,6 +599,8 @@ void ClusterManagerDlg::new_station(int group_id, int cluster_id)
                     stoq(station->station_name()->value());
         station_item.node_icon_file = "station05_sm.bmp";
 
+        ClusterManager::DbConnections::ensure_cluster_connection();
+
         EntityDataModel edm;
         station->set_cluster(cluster_id);
         int id = edm.createEntityDB(*station);
@@ -672,14 +683,13 @@ void ClusterManagerDlg::edit_station(StationNode* station_node)
 
     if (sform->exec()){
 
-        qDebug() << "AAA";
+        // The framework connection is always the cluster database now (station
+        // databases use their own connections), so there is nothing to switch
+        // back. Just make sure the connection survived while the form was open.
+        ClusterManager::DbConnections::ensure_cluster_connection();
 
-        Authentication cauth;
-        EntityDataModel edm(std::make_shared<ClusterManager::Station>(), cauth);
-        qDebug() << "BBB";
+        EntityDataModel edm;
         edm.updateEntity(*station);
-
-        qDebug() << "CCC";
 
         station_node->setText(0, stoq(station->station_name()->value()));
     }
@@ -1047,12 +1057,24 @@ void ClusterManagerDlg::show_root_context_menu(QString node_id, QPoint pos)
 {
     m_root_context_menu = std::make_unique<QMenu>();
 
-    if (m_act_cluster == nullptr)
+    if (m_act_cluster == nullptr) {
        m_act_cluster = std::make_unique<QAction>("New Cluster...");
-
-    connect(m_act_cluster.get(), &QAction::triggered, this, [this](){ new_cluster(); });
+       // Connect once: the action is reused, and connecting on every popup
+       // made "New Cluster" fire once per earlier right-click.
+       connect(m_act_cluster.get(), &QAction::triggered, this, [this](){ new_cluster(); });
+    }
 
     m_root_context_menu->addAction(m_act_cluster.get());
+
+    // Password key actions are owned by the menu and die with it.
+    m_root_context_menu->addSeparator();
+    m_root_context_menu->addAction("Export Password Key...", this, [this](){
+        ClusterManager::PasswordKeyUi::export_key(this);
+    });
+    m_root_context_menu->addAction("Import Password Key...", this, [this](){
+        if (ClusterManager::PasswordKeyUi::import_key(this))
+            ClusterManager::PasswordKeyUi::check_and_migrate(this, *m_cluster_controller);
+    });
 
     m_root_context_menu->popup(ui->treeWidget->mapToGlobal(pos));
 

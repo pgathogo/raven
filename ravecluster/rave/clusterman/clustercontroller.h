@@ -4,6 +4,7 @@
 #include <vector>
 #include <memory>
 #include <string>
+#include <set>
 
 #include "../security/structs.h"
 #include "../framework/entitydatamodel.h"
@@ -12,14 +13,27 @@ namespace SECURITY{
 class User;
 }
 
-class RavenSetup;
-class AudioStore;
-
 namespace ClusterManager {
 
-struct Setup {
-    QString audio_lib_path;
-    QString comm_audio_lib_path;
+// Audio paths held in the station database's rave_setup table.
+struct StationSetupPaths {
+    long long setup_id{-1};
+    std::string audio_path;
+    std::string comm_audio_path;
+};
+
+// Which encryption the rows of rave_server.db_admin_password use.
+struct ServerPasswordStatus {
+    int legacy_count{0};               // old character-shift values
+    std::set<std::string> key_ids;     // ids of the keys used by new values
+};
+
+// One row of the station database's rave_audiostore table.
+struct StationAudioStore {
+    long long id{0};          // 0 = not saved yet
+    std::string store_name;
+    std::string store_path;
+    std::string store_type;   // SONG, COMM, JING, DROP, NBITE
 };
 
 class Server;
@@ -60,17 +74,38 @@ class Server;
         void alter_password_cluster_server(std::string, std::string);
         std::vector<int> stations_attached_to_user(std::string);
 
-        std::shared_ptr<RavenSetup> fetch_setup_for_station(ClusterManager::Station*);
-        std::vector<std::shared_ptr<AudioStore>> fetch_audio_stores(ClusterManager::Station*);
+        // ---- Station database (setup + audio stores) ----
+        // Resolves the connection details of a station's database: the
+        // first reachable DB server ('DBS') in the station's cluster, using
+        // that server's admin account. Throws PostgresException when no DB
+        // server is configured or none can be reached.
+        ConnInfo station_conn_info(const ClusterManager::Station&);
 
-        bool save_station_setup(ClusterManager::Station*);
+        // Throw PostgresException if the station database cannot be used.
+        StationSetupPaths fetch_station_setup(const ConnInfo&);
+        std::vector<StationAudioStore> fetch_station_audio_stores(const ConnInfo&);
+
+        // Saves audio paths, inserts new stores and deletes removed stores
+        // in one transaction on the station database. New stores get their
+        // id filled in. Throws PostgresException on failure (nothing saved).
+        void save_station_details(const ConnInfo&,
+                                  const StationSetupPaths&,
+                                  std::vector<StationAudioStore>& new_stores,
+                                  const std::vector<long long>& deleted_store_ids);
+
+        // ---- Server admin passwords ----
+        ServerPasswordStatus server_password_status();
+        // Re-encrypts every old character-shift password in rave_server with
+        // the AES key on this PC (creating the key if needed), in one
+        // transaction. Returns the number of rows migrated.
+        int migrate_server_passwords();
+
         bool cluster_server_authentication();
     private:
         void fetch_table_sequences(EntityDataModel&, std::vector<std::string>&);
         void alter_user_password(const ClusterManager::Server*, const std::string,
                                  const std::string);
-        std::shared_ptr<ClusterManager::Server> get_server_from_station(ClusterManager::Station*);
-        ConnInfo get_server_conn_info(std::shared_ptr<ClusterManager::Server>);
+        ConnInfo get_server_conn_info(const ClusterManager::Server&);
 
     };
 

@@ -85,6 +85,9 @@ set(PROJECT_SOURCES
         useraccess.cpp
         clustercontroller.h
         clustercontroller.cpp
+        dbconnections.h
+        secretbox.h
+        passwordkeyui.h
 
         ${NETWORK_DIR}/clientsocket.h
         ${NETWORK_DIR}/clientsocket.cpp
@@ -224,6 +227,11 @@ target_link_libraries(clusterman PRIVATE Qt${QT_VERSION_MAJOR}::Widgets)
 target_link_libraries(clusterman PRIVATE Qt${QT_VERSION_MAJOR}::Network)
 
 target_link_libraries(clusterman PRIVATE ${PostgreSQL_LIBRARIES})
+
+# Windows CNG (AES-GCM, PBKDF2) and DPAPI, used by secretbox.h
+if (WIN32)
+    target_link_libraries(clusterman PRIVATE bcrypt crypt32)
+endif()
 
 target_include_directories(clusterman PRIVATE ${postgreSQL_INCLUDE_DIRS})
 target_include_directories(clusterman PRIVATE ${rave_framework_INCLUDE_DIRS})

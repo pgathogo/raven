@@ -1,15 +1,17 @@
 #include <tuple>
 #include <format>
 
+#include <QDebug>
+
 #include "clustercontroller.h"
 #include "station.h"
 #include "server.h"
 #include "useraccess.h"
+#include "dbconnections.h"
+#include "secretbox.h"
 
 #include "../framework/choicefield.h"
 #include "../framework/ravenexception.h"
-#include "../framework/ravensetup.h"
-#include "../framework/audio_store.h"
 
 #include "../security/authentication.h"
 #include "../security/user.h"
@@ -150,6 +152,7 @@ namespace ClusterManager
             auto ite = provider->cache()->currentElement()->end();
 
             std::unique_ptr<ClusterManager::Server> server = std::make_unique<ClusterManager::Server>();
+            bool password_readable = true;
 
             for (; itb != ite; ++itb)
             {
@@ -157,7 +160,7 @@ namespace ClusterManager
                 std::string value = (*itb).second;
 
                 if (value.empty())
-                    break;
+                    continue;
 
                 if (field == "server_ip"){
                     server->set_server_ip(value);
@@ -171,11 +174,17 @@ namespace ClusterManager
                    server->set_db_admin(value);
                 }
                 if (field == "db_admin_password"){
-                   server->set_db_admin_password(decrypt_str(value));
+                   try {
+                       server->set_db_admin_password(Secrets::decrypt(value));
+                   } catch (Secrets::SecretError& se) {
+                       qDebug() << "alter_password: cannot read server admin password:" << se.what();
+                       password_readable = false;
+                   }
                 }
             }
 
-            alter_user_password(server.get(), username, password);
+            if (password_readable)
+                alter_user_password(server.get(), username, password);
 
             provider->cache()->next();
         }while(!provider->cache()->isLast());
@@ -222,94 +231,107 @@ namespace ClusterManager
         ci.db_name = "postgres";
 
         try{
-            // TODO: Wrap connection test with authentication procedure
-            Authentication::test_connection(ci);
-            Authentication auth(ci);
-            EntityDataModel edm(auth);
-            edm.executeRawSQL(sql);
+            // Own connection to the server's admin database. The framework's
+            // cluster connection is left untouched.
+            auto& db = DbConnections::instance().get(ci);
+            db.exec(sql);
         }catch(DatabaseException& de){
-            std::cout << de.errorMessage() << '\n';
+            qDebug() << "alter_user_password:" << stoq(de.errorMessage());
         }
 
     }
 
-    std::shared_ptr<ClusterManager::Server> ClusterController::get_server_from_station(ClusterManager::Station* station)
+    ConnInfo ClusterController::station_conn_info(const ClusterManager::Station& station)
     {
-        // Get connection info for station_id
-        Authentication cluster_auth;
-        EntityDataModel edm(std::make_shared<ClusterManager::Server>(), cluster_auth);
+        const std::string db_name = station.db_name()->value();
+        if (db_name.empty())
+            throw PostgresException("CONNECT", "The station has no database name.");
 
-        auto cluster_filter = std::make_tuple("cluster_id", "=", station->cluster()->value());
-        auto svrtype_filter = std::make_tuple("server_type", "=", "'DBS'");
-        std::string filter = edm.prepareFilter(cluster_filter, svrtype_filter);
+        DbConnections::ensure_cluster_connection();
 
-        edm.search(filter);
-        if (edm.modelEntities().size() == 0)
-            return nullptr;
+        auto db_servers = servers(station.cluster()->value(), "DBS");
+        if (db_servers.empty())
+            throw PostgresException("CONNECT", "No database server is set up for this station's cluster.");
 
-        auto const& [name, entity] =  edm.modelEntities()[0];
-        auto server = dynamic_pointer_cast<ClusterManager::Server>(entity);
+        std::string last_error;
+        for (auto const& server : db_servers)
+        {
+            ConnInfo ci = get_server_conn_info(*server);
+            ci.db_name = db_name;
+            try {
+                DbConnections::instance().get(ci);   // opens, or reuses, the connection
+                return ci;
+            } catch (DatabaseException& de) {
+                last_error = de.errorMessage();
+            }
+        }
 
-        return server;
-
+        throw PostgresException("CONNECT",
+                                std::format("Cannot reach the station database `{}`. {}", db_name, last_error));
     }
 
-    std::shared_ptr<RavenSetup> ClusterController::fetch_setup_for_station(ClusterManager::Station* station)
+    StationSetupPaths ClusterController::fetch_station_setup(const ConnInfo& ci)
     {
-        auto server = get_server_from_station(station);
-        ConnInfo ci = get_server_conn_info(server);
-        ci.db_name = station->db_name()->value(); // TODO:: How to include 'db_name' when making conninfo above
+        auto& db = DbConnections::instance().get(ci);
+        auto rows = db.query("SELECT id, audio_path, comm_audio_path FROM rave_setup ORDER BY id LIMIT 1");
 
-        std::shared_ptr<RavenSetup> setup = std::make_shared<RavenSetup>();
+        StationSetupPaths paths;
+        if (rows.empty())
+            return paths;
 
-        try {
-            Authentication auth(ci);
-            EntityDataModel setup_edm(std::make_shared<RavenSetup>(), auth);
-            setup_edm.all();
-
-             if (setup_edm.modelEntities().size() == 0)
-                return nullptr;
-
-            auto const& [setup_name, setup_entity] = setup_edm.modelEntities()[0];
-
-            auto client_setup = dynamic_pointer_cast<RavenSetup>(setup_entity);
-
-            setup->set_audio_folder(client_setup->audio_folder()->value());
-            setup->set_comm_audio_folder(client_setup->comm_audio_folder()->value());
-        } catch (DatabaseException& de) {
-            std::cout << de.errorMessage() << '\n';
-        }
-
-        return setup;
-
+        paths.setup_id = std::stoll(rows[0]["id"]);
+        paths.audio_path = rows[0]["audio_path"];
+        paths.comm_audio_path = rows[0]["comm_audio_path"];
+        return paths;
     }
 
-    std::vector<std::shared_ptr<AudioStore>> ClusterController::fetch_audio_stores(ClusterManager::Station* station)
+    std::vector<StationAudioStore> ClusterController::fetch_station_audio_stores(const ConnInfo& ci)
     {
-        auto server = get_server_from_station(station);
-        ConnInfo ci = get_server_conn_info(server);
-        ci.db_name = station->db_name()->value(); // TODO:: How to include 'db_name' when making conninfo above
+        auto& db = DbConnections::instance().get(ci);
+        auto rows = db.query("SELECT id, store_name, store_path, store_type "
+                             "FROM rave_audiostore ORDER BY store_type, store_name");
 
-        std::vector<std::shared_ptr<AudioStore>> audio_stores;
+        std::vector<StationAudioStore> stores;
+        stores.reserve(rows.size());
+        for (auto& row : rows)
+        {
+            StationAudioStore store;
+            store.id = std::stoll(row["id"]);
+            store.store_name = row["store_name"];
+            store.store_path = row["store_path"];
+            store.store_type = row["store_type"];
+            stores.push_back(std::move(store));
+        }
+        return stores;
+    }
 
-        Authentication auth(ci);
-        EntityDataModel audio_store_edm(std::make_shared<AudioStore>(), auth);
+    void ClusterController::save_station_details(const ConnInfo& ci,
+                                                 const StationSetupPaths& paths,
+                                                 std::vector<StationAudioStore>& new_stores,
+                                                 const std::vector<long long>& deleted_store_ids)
+    {
+        auto& db = DbConnections::instance().get(ci);
 
-        try {
-            audio_store_edm.all();
-        } catch (DatabaseException& de) {
-            std::cout << de.errorMessage() << '\n';
+        PgTransaction tx(db);   // rolls back on any exception below
+
+        if (paths.setup_id > 0) {
+            db.exec("UPDATE rave_setup SET audio_path = $1, comm_audio_path = $2 WHERE id = $3",
+                    {paths.audio_path, paths.comm_audio_path, std::to_string(paths.setup_id)});
+        } else if (!paths.audio_path.empty() || !paths.comm_audio_path.empty()) {
+            throw PostgresException("SAVE",
+                    "The station database has no rave_setup record, so the audio paths cannot be saved.");
         }
 
-        for (auto const& [name, entity] : audio_store_edm.modelEntities()) {
-            auto audio_store = dynamic_pointer_cast<AudioStore>(entity);
+        for (long long id : deleted_store_ids)
+            db.exec("DELETE FROM rave_audiostore WHERE id = $1", {std::to_string(id)});
 
-            audio_stores.push_back(audio_store);
+        for (auto& store : new_stores)
+            store.id = db.insert_returning_id(
+                "INSERT INTO rave_audiostore (store_name, store_path, store_type) "
+                "VALUES ($1, $2, $3) RETURNING id",
+                {store.store_name, store.store_path, store.store_type});
 
-        }
-
-        return audio_stores;
-
+        tx.commit();
     }
 
     bool ClusterController::cluster_server_authentication()
@@ -330,46 +352,21 @@ namespace ClusterManager
        }
     }
 
-    ConnInfo ClusterController::get_server_conn_info(std::shared_ptr<ClusterManager::Server> server)
+    ConnInfo ClusterController::get_server_conn_info(const ClusterManager::Server& server)
     {
         ConnInfo ci;
-        ci.username = server->db_admin()->value();
-        ci.password = decrypt_str(server->db_admin_password()->value());
-        ci.host = server->server_ip()->value();
-        ci.port = server->port_no()->value();
+        ci.username = server.db_admin()->value();
+        try {
+            ci.password = Secrets::decrypt(server.db_admin_password()->value());
+        } catch (Secrets::SecretError& se) {
+            // Callers already handle DatabaseException per server.
+            throw PostgresException("KEY", std::format("Server `{}`: {}",
+                                                       server.server_name()->value(), se.what()));
+        }
+        ci.host = server.server_ip()->value();
+        ci.port = server.port_no()->value();
 
         return ci;
-    }
-
-    bool ClusterController::save_station_setup(ClusterManager::Station* station)
-    {
-        auto server = get_server_from_station(station);
-
-        qDebug() << "Server Name: "  << server->server_name()->to_qstring();
-        qDebug() << "IP Address : "  << server->server_ip()->to_qstring();
-        qDebug() << "Port       : "  << server->port_no()->value();
-
-
-
-        ConnInfo ci = get_server_conn_info(server);
-        ci.db_name = station->db_name()->value();
-
-        Authentication auth(ci);
-
-        std::string sql = std::format("UPDATE rave_setup set audio_path = '{}', comm_audio_path = '{}'",
-                                      station->audio_folder()->value(),
-                                      station->comm_audio_folder()->value());
-        EntityDataModel setup_edm(std::make_shared<RavenSetup>(), auth);
-
-        try {
-            setup_edm.executeRawSQL(sql);
-        }catch(DatabaseException& de){
-            std::cout << de.errorMessage() << '\n';
-            return false;
-        }
-
-        return true;
-
     }
 
     bool ClusterController::grant_user_table_access(std::string username)
@@ -414,10 +411,9 @@ namespace ClusterManager
 
     bool ClusterController::table_access(std::string username, int station_id)
     {
-
-        qDebug() << "Station ID: "<< station_id;
-
         auto stn = station(station_id);
+        if (stn == nullptr)
+            return false;
 
         std::string db_name = stn->db_name()->value();
 
@@ -425,60 +421,38 @@ namespace ClusterManager
 
         auto act_svrs = active_servers_by_db(std::move(db_servers), db_name);
 
-
         if (act_svrs.size() == 0)
             return false;
 
         for (auto& server : act_svrs)
         {
-            ConnInfo ci;
+            ConnInfo ci = get_server_conn_info(*server);
             ci.db_name = db_name;
-            ci.host = server->server_ip()->value();
-            ci.port = server->port_no()->value();
-            ci.username = server->db_admin()->value();
-            ci.password = decrypt_str(server->db_admin_password()->value());
 
-            // TODO:: Add logging
-            std::cout << "DB Name: "<< ci.db_name << '\n';
-            std::cout << "Host: "<< ci.host << '\n';
-            std::cout << "Port: "<< ci.port << '\n';
-            std::cout << "Username: "<< ci.username << '\n';
-            std::cout << "Password: "<< ci.password << '\n';
-
-            Authentication auth(ci);
-            EntityDataModel grant_edm(auth);
-
-
-            std::string grant_table_stmt = grant_table_privileges_stmt(username);
             try{
-                grant_edm.executeRawSQL(grant_table_stmt);
-                std::string msg = std::format("Table privileges granted on host `{}`", ci.host);
-                std::cout<< msg << '\n';
+                auto& db = DbConnections::instance().get(ci);
+
+                db.exec(grant_table_privileges_stmt(username));
+                qDebug() << stoq(std::format("Table privileges granted on `{}`", describe(ci)));
+
+                db.exec(grant_sequence_privileges_stmt(username));
+                qDebug() << stoq(std::format("Sequence privileges granted on `{}`", describe(ci)));
+
             } catch(DatabaseException& de){
-                qDebug() << "Error creating user: \n"
+                qDebug() << "Error granting privileges: \n"
                          << stoq(de.errorMessage());
             }
-
-
-            std::string grant_seq_stmt = grant_sequence_privileges_stmt(username);
-            try{
-                grant_edm.executeRawSQL(grant_seq_stmt);
-                std::string msg = std::format("Sequence privileges granted on host `{}`", ci.host);
-                std::cout<< msg << '\n';
-            } catch(DatabaseException& de){
-                qDebug() << "Error creating user: \n"
-                         << stoq(de.errorMessage());
-            }
-
-
         }
 
+        return true;
     }
 
 
     bool ClusterController::grant_user_station_access(std::string username, int station_id)
     {
         auto stn = station(station_id);
+        if (stn == nullptr)
+            return false;
 
         std::string db_name = stn->db_name()->value();
 
@@ -491,28 +465,21 @@ namespace ClusterManager
 
         for (auto& server : act_svrs)
         {
-            ConnInfo ci;
+            ConnInfo ci = get_server_conn_info(*server);
             ci.db_name = db_name;
-            ci.host = server->server_ip()->value();
-            ci.port = server->port_no()->value();
-            ci.username = server->db_admin()->value();
-            ci.password = decrypt_str(server->db_admin_password()->value());
 
-            // TODO:: Add logging
-            std::cout << "DB Name: "<< ci.db_name << '\n';
-            std::cout << "Host: "<< ci.host << '\n';
-            std::cout << "Port: "<< ci.port << '\n';
-            std::cout << "Username: "<< ci.username << '\n';
-            std::cout << "Password: "<< ci.password << '\n';
-
-            Authentication auth(ci);
-            auth.connect_to_station(ci);
-
-
-            //break;
-
-            //EntityDataModel edm(auth);
-
+            // Station database connection of its own. Previously
+            // Authentication::connect_to_station() reused the framework's
+            // existing connection, so these statements ran on the cluster
+            // database instead of the station database.
+            PgConnection* db = nullptr;
+            try{
+                db = &DbConnections::instance().get(ci);
+            } catch(DatabaseException& de){
+                qDebug() << "Cannot connect to station database: \n"
+                         << stoq(de.errorMessage());
+                continue;
+            }
 
             auto user = std::make_unique<SECURITY::User>();
 
@@ -520,33 +487,23 @@ namespace ClusterManager
             user->set_rol_password("abc123");
 
             // TODO: Build a better abstraction for making create statements
-            /* --------------------------------------------------------- */
-
-            //EntityDataModel user_edm(auth);
             std::string create_stmt = user->make_create_user_stmt();
-            std::cout << create_stmt << '\n';
 
             qDebug() << "<< Creating user in station... >>";
 
             try{
-                //user_edm.executeRawSQL(create_stmt);
-                auth.dbManager()->executeRawSQL(create_stmt);
-                std::string msg = std::format("User created in the station `{}`", ci.host);
-                qDebug() << stoq(msg);
+                db->exec(create_stmt);
+                qDebug() << stoq(std::format("User created on `{}`", describe(ci)));
             } catch(DatabaseException& de){
                 qDebug() << "Error creating user: \n"
                          << stoq(de.errorMessage());
             }
-              //  -- Sequence privileges ---
 
             qDebug() << "<< Granting privileges to sequences... >>";
 
-            //EntityDataModel seq_edm(auth);
-            std::string seq_priv = grant_sequence_privileges_stmt(username);
             try{
-                auth.dbManager()->executeRawSQL(seq_priv);
-                std::string seq_msg = std::format("Sequence privileges granted to user `{}`", username);
-                qDebug() << stoq(seq_msg);
+                db->exec(grant_sequence_privileges_stmt(username));
+                qDebug() << stoq(std::format("Sequence privileges granted to user `{}`", username));
             }catch(DatabaseException& de){
                 qDebug() << "Error granting sequence privileges: \n"
                          << stoq(de.errorMessage());
@@ -554,25 +511,16 @@ namespace ClusterManager
 
             qDebug() << "<< Granting privileges to database tables... >>";
 
-              // Grant table privileges
-            //EntityDataModel tab_edm(auth);
-
-            std::string user_priv = grant_table_privileges_stmt(username);
-
             try{
-                auth.dbManager()->executeRawSQL(user_priv);
-                std::string priv_msg = std::format("Table privileges granted to user `{}`", username);
-
-                qDebug() << stoq(priv_msg);
-
+                db->exec(grant_table_privileges_stmt(username));
+                qDebug() << stoq(std::format("Table privileges granted to user `{}`", username));
             } catch (DatabaseException& de) {
                 qDebug() << "Error granting privileges: \n"
                          << stoq(de.errorMessage());
             }
-
-            /* ---------------------------------------------------------- */
-
         }
+
+        return true;
     }
 
 
@@ -580,25 +528,19 @@ namespace ClusterManager
     {
         ClusterServers active_svrs;
 
-        ConnInfo ci;
-
         for(auto& server : servers)
         {
-            ci.db_name = db_name;
-            ci.host = server->server_ip()->value();
-            ci.port = server->port_no()->value();
-            ci.username = server->db_admin()->value();
-            ci.password = decrypt_str(server->db_admin_password()->value());
-
             try{
-                Authentication::test_connection(ci);
+                ConnInfo ci = get_server_conn_info(*server);
+                ci.db_name = db_name;
+                DbConnections::test_connection(ci);   // closes the test connection
                 active_svrs.push_back(std::move(server));
-            } catch(PostgresException& pa) {
+            } catch(DatabaseException&) {
                 qDebug() << "active_servers_by_db:: Server *NOT* available";
             }
         }
 
-        return std::move(active_svrs);
+        return active_svrs;
     }
 
     std::unique_ptr<ClusterManager::Station> ClusterController::station(int station_id)
@@ -634,6 +576,9 @@ namespace ClusterManager
 
        edm.readRaw(sql.str());
 
+       if (edm.getDBManager()->provider()->cacheSize() == 0)
+           return;
+
        auto cache = edm.getDBManager()->provider()->cache();
        cache->first();
        do{
@@ -653,6 +598,7 @@ namespace ClusterManager
        EntityDataModel edm;
        std::string create_stmt = user->make_create_user_stmt();
        edm.executeRawSQL(create_stmt);
+       return true;
     }
 
     std::string ClusterController::grant_table_privileges_stmt(std::string username)
@@ -684,6 +630,9 @@ namespace ClusterManager
         std::string grant_stmts{""};
 
         cluster_edm.readRaw(sql.str());
+        if (cluster_edm.getDBManager()->provider()->cacheSize() == 0)
+            return grant_stmts;
+
         auto cache = cluster_edm.getDBManager()->provider()->cache();
         cache->first();
         do{
@@ -724,33 +673,21 @@ namespace ClusterManager
 
     void ClusterController::flag_password_for_reset(std::string username)
     {
-        Authentication auth1;
-        ConnInfo ci = auth1.cluster_server_conninfo();
-        ci.username = "postgres";
-
-        std::cout<< "^^" << '\n';
-        std::cout << ci;
-        std::cout<< "^^" << '\n';
+        // Runs as the cluster admin account on a separate connection, so the
+        // logged-in user's cluster connection is not replaced.
+        Authentication auth;
+        ConnInfo ci = auth.cluster_server_conninfo();
 
         try {
-            Authentication::test_connection(ci);
-            Authentication auth(ci);
-            EntityDataModel sel_edm(auth);
+            auto& db = DbConnections::instance().get(ci);
 
-            std::string sql = std::format("Select * from rave_userconfig where username = '{}'", username);
-            int count = sel_edm.readRaw(sql);
-
-            if (count > 0){
-               std::string upd_sql = std::format("Update rave_userconfig set reset_password = 1 where username = '{}' ", username);
-               EntityDataModel upd_edm;
-               upd_edm.executeRawSQL(upd_sql);
-            } else {
-               std::string ins_sql = std::format("Insert into rave_userconfig (username, reset_password) Values ('{}', 1)", username);
-               EntityDataModel ins_edm;
-               ins_edm.executeRawSQL(ins_sql);
-            }
+            int updated = db.exec("UPDATE rave_userconfig SET reset_password = 1 WHERE username = $1",
+                                  {username});
+            if (updated == 0)
+                db.exec("INSERT INTO rave_userconfig (username, reset_password) VALUES ($1, 1)",
+                        {username});
         } catch (DatabaseException& de) {
-            std::cout << de.errorMessage() << '\n';
+            qDebug() << "flag_password_for_reset:" << stoq(de.errorMessage());
         }
     }
 
@@ -780,6 +717,9 @@ namespace ClusterManager
         std::string filter = edm->prepareFilter(user_filter);
         edm->search(filter);
 
+        if (edm->getDBManager()->provider()->cacheSize() == 0)
+            return station_ids;
+
         auto cache = edm->getDBManager()->provider()->cache();
         cache->first();
 
@@ -807,5 +747,89 @@ namespace ClusterManager
 
 
 
+
+
+    /* ---- Server admin passwords (rave_server.db_admin_password) ---- */
+
+    ServerPasswordStatus ClusterController::server_password_status()
+    {
+        ServerPasswordStatus status;
+
+        EntityDataModel edm;   // cluster database
+        edm.readRaw("SELECT id, db_admin_password FROM rave_server "
+                    "WHERE db_admin_password IS NOT NULL AND db_admin_password <> ''");
+
+        auto provider = edm.getDBManager()->provider();
+        if (provider->cacheSize() == 0)
+            return status;
+
+        provider->cache()->first();
+        do {
+            auto const& row = *provider->cache()->currentElement();
+            auto it = row.find("db_admin_password");
+            if (it != row.end()) {
+                const std::string& stored = it->second;
+                if (Secrets::is_encrypted(stored)) {
+                    auto close = stored.find('}');
+                    status.key_ids.insert(stored.substr(5, close - 5));
+                } else if (!stored.empty()) {
+                    ++status.legacy_count;
+                }
+            }
+            provider->cache()->next();
+        } while (!provider->cache()->isLast());
+
+        return status;
+    }
+
+    int ClusterController::migrate_server_passwords()
+    {
+        // Never start a second key when rows already use another one.
+        auto status = server_password_status();
+        if (!status.key_ids.empty()) {
+            std::string local_id = Secrets::KeyStore::instance().key_id();
+            if (local_id.empty() || status.key_ids.count(local_id) == 0)
+                throw Secrets::MissingKeyError(
+                    "Some server passwords are already encrypted with a key this PC does not have. "
+                    "Import that key before migrating.");
+        }
+
+        std::vector<std::pair<int, std::string>> legacy_rows;
+        {
+            EntityDataModel edm;
+            edm.readRaw("SELECT id, db_admin_password FROM rave_server "
+                        "WHERE db_admin_password IS NOT NULL AND db_admin_password <> '' "
+                        "AND db_admin_password NOT LIKE '{cm2:%'");
+
+            auto provider = edm.getDBManager()->provider();
+            if (provider->cacheSize() == 0)
+                return 0;
+
+            provider->cache()->first();
+            do {
+                auto const& row = *provider->cache()->currentElement();
+                legacy_rows.emplace_back(std::stoi(row.at("id")), row.at("db_admin_password"));
+                provider->cache()->next();
+            } while (!provider->cache()->isLast());
+        }
+
+        // Re-encrypt everything first, then write all rows in one statement
+        // batch: executeRawSQL wraps it in BEGIN/COMMIT, so either every row
+        // is migrated or none is. The new values are "{cm2:<hex>}<base64>"
+        // and the ids are integers, so nothing here needs quoting.
+        std::string sql;
+        for (auto& [id, stored] : legacy_rows) {
+            std::string plain = Secrets::decrypt(stored);   // legacy shift
+            std::string encrypted = Secrets::encrypt(plain);
+            Secrets::detail::wipe(plain);
+            sql += std::format("UPDATE rave_server SET db_admin_password = '{}' WHERE id = {};",
+                               encrypted, id);
+        }
+
+        EntityDataModel edm;
+        edm.executeRawSQL(sql);
+
+        return static_cast<int>(legacy_rows.size());
+    }
 
 }

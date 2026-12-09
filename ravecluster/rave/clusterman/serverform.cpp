@@ -11,6 +11,8 @@
 
 #include "../security/authentication.h"
 #include "../security/structs.h"
+#include "dbconnections.h"
+#include "secretbox.h"
 
 #include "server.h"
 
@@ -47,6 +49,21 @@ ServerForm::~ServerForm()
 ActionResult ServerForm::saveRecord()
 {
     populateEntityFields();
+
+    // Encrypt the admin password (AES-256-GCM, see secretbox.h).
+    const std::string typed = ui->edtPassword->text().toStdString();
+    if (m_password_unreadable && typed.empty()) {
+        // The stored password could not be decrypted on this PC and the user
+        // did not type a new one: keep the stored value as it is.
+    } else {
+        try {
+            m_server->db_admin_password()->setValue(ClusterManager::Secrets::encrypt(typed));
+        } catch (ClusterManager::Secrets::SecretError& se) {
+            return std::make_tuple(ActionResultType::arERROR,
+                                   std::string("Password not saved: ") + se.what());
+        }
+    }
+
     ActionResult ar = m_server->validate();
     return ar;
 }
@@ -65,21 +82,28 @@ void ServerForm::populateEntityFields()
     setChoiceField(m_server->server_type(), ui->cbServerType);
 
     m_server->db_admin()->setValue(ui->edtAdmin->text().toStdString());
-    m_server->db_admin_password()->setValue(encrypt_str(ui->edtPassword->text().toStdString()));
 
 }
 
 void ServerForm::populateFormWidgets()
 {
-    qDebug() << "** DB ADMIN: **" << m_server->db_admin()->to_qstring();
-
     ui->edtServerName->setText(m_server->server_name()->to_qstring());
     ui->edtIPAddress->setText(m_server->server_ip()->to_qstring());
     ui->sbPort->setValue(m_server->port_no()->value());
     ui->edtAdmin->setText(m_server->db_admin()->to_qstring());
 
-    std::string password = decrypt_str(m_server->db_admin_password()->value());
-    ui->edtPassword->setText(QString::fromStdString(password));
+    m_password_unreadable = false;
+    try {
+        std::string password = ClusterManager::Secrets::decrypt(m_server->db_admin_password()->value());
+        ui->edtPassword->setText(QString::fromStdString(password));
+    } catch (ClusterManager::Secrets::SecretError& se) {
+        // Leave the field empty; saving without typing a password keeps the
+        // stored one (see saveRecord).
+        m_password_unreadable = true;
+        ui->edtPassword->clear();
+        ui->edtPassword->setPlaceholderText("Stored password can't be read on this PC");
+        ui->edtPassword->setToolTip(QString::fromStdString(se.what()));
+    }
 
     populateChoiceCombo(ui->cbServerType, m_server->server_type());
 
@@ -125,7 +149,7 @@ void ServerForm::test_connection()
     ci.password = ui->edtPassword->text().toStdString();
 
     try{
-        Authentication::test_connection(ci);
+        ClusterManager::DbConnections::test_connection(ci);
         showMessage("Connection test successfull");
     }catch(PostgresException& pe){
         QString err_msg = QString::fromStdString(pe.errorMessage());

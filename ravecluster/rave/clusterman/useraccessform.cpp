@@ -7,6 +7,8 @@
 #include "station.h"
 #include "server.h"
 #include "clustercontroller.h"
+#include "dbconnections.h"
+#include "secretbox.h"
 #include "../security/authentication.h"
 #include "../security/user.h"
 
@@ -338,13 +340,13 @@ ConnInfo UserAccessForm::find_db_server(QString db_name, int cluster_id)
         ci.host = server->server_ip()->value();
         ci.port = server->port_no()->value();
         ci.username = server->db_admin()->value();
-        ci.password = decrypt_str(server->db_admin_password()->value());
-
-        std::cout << "DB Name: "<< ci.db_name << '\n';
-        std::cout << "Host: "<< ci.host << '\n';
-        std::cout << "Port: "<< ci.port << '\n';
-        std::cout << "Username: "<< ci.username << '\n';
-        std::cout << "Password: "<< ci.password << '\n';
+        try {
+            ci.password = ClusterManager::Secrets::decrypt(server->db_admin_password()->value());
+        } catch (ClusterManager::Secrets::SecretError& se) {
+            std::cout << "Skipping server " << ci.host << ": " << se.what() << '\n';
+            ci = ConnInfo{};
+            continue;
+        }
 
         if (ci.host.empty())
             continue;
@@ -360,7 +362,7 @@ ConnInfo UserAccessForm::find_db_server(QString db_name, int cluster_id)
 
 
         try{
-            Authentication::test_connection(ci);
+            ClusterManager::DbConnections::test_connection(ci);
             std::cout << "DB server found." << '\n';
             break;
         }catch(PostgresException& pe) {
