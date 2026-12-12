@@ -120,6 +120,8 @@ set(PROJECT_SOURCES
         ../audio/editor/subjectobserver.h
         ../audio/editor/vumeter.h
 
+        ../framework/audio_store.h
+        ../framework/audio_store.cpp
         ../framework/baseentity.cpp
         ../framework/baseentitybrowserdlg.cpp
         ../framework/baseentitybrowserdlg.ui

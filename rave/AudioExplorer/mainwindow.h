@@ -248,6 +248,7 @@ private:
     void log_error(const QString msg) { Logger::error("MainWindow", msg);}
 
     void style_ui();
+    void populate_audio_stores(std::vector<std::string>&);
 
     Ui::MainWindow *ui;
     QApplication* m_qapp;
@@ -295,6 +296,8 @@ private:
     CustomTreeView* m_custom_treeview;
 
     QLabel* m_playing_audio;
+
+    std::vector<std::string> m_audio_stores;
 
 
 };

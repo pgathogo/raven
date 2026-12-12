@@ -48,6 +48,7 @@
 #include "../framework/letterfilterwidget.h"
 #include "../framework/relationmapper.h"
 #include "../framework/ravensetup.h"
+#include "../framework/audio_store.h"
 
 namespace fs = std::filesystem;
 
@@ -178,6 +179,9 @@ MainWindow::MainWindow(QApplication* qapp, const StationInfo& si,
     //m_setup = dynamic_cast<RavenSetup*>(m_setup_edm->firstEntity().get());
     if (m_setup_edm->count() > 0)
         m_setup = dynamic_pointer_cast<RavenSetup>(m_setup_edm->firstEntity());
+
+    // Fetch audio stores
+    populate_audio_stores(m_audio_stores);
 
     log_info("Initialize editor processor...");
 
@@ -1203,6 +1207,44 @@ void MainWindow::import_audio()
 
     }
 
+}
+
+void MainWindow::populate_audio_stores(std::vector<std::string>& audio_stores)
+{
+    auto edm_stores = std::make_unique<EntityDataModel>(
+        std::make_unique<AudioStore>());
+
+    edm_stores->all();
+    auto provider = edm_stores->getDBManager()->provider();
+    if (provider->cacheSize() == 0)
+        return;
+
+    provider->cache()->first();
+
+    std::string store_path;
+
+    do {
+        auto it_begin = provider->cache()->currentElement()->begin();
+        auto it_end = provider->cache()->currentElement()->end();
+
+        for (; it_begin != it_end; ++it_begin) {
+            std::string field_name = (*it_begin).first;
+            std::string field_value = (*it_begin).second;
+
+            if (field_name == "store_path") {
+                if (!field_value.empty()) {
+                    store_path = field_value;
+                    std::cout << store_path << '\n';
+                }
+
+            }
+        }
+
+        audio_stores.push_back(store_path);
+
+        provider->cache()->next();
+
+    } while (!provider->cache()->isLast());
 
 }
 
@@ -1353,6 +1395,17 @@ bool MainWindow::play_audio()
     auto audio = get_selected_audio();
     if (audio == nullptr)
         return false;
+
+    QFileInfo fi(audio->full_audio_filename());
+    QString abs_path = fi.absolutePath()+"/";
+
+    abs_path = abs_path.replace("/", "\\") ;
+    std::string path_str = abs_path.toStdString();
+
+    // Check if the path to the audio is in the audio stores
+    if (std::find(m_audio_stores.begin(), m_audio_stores.end(), path_str) == m_audio_stores.end()) {
+        return false;
+    }
 
     if (!audio_file_exists(audio->full_audio_filename()))
         return false;
